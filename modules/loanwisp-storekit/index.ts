@@ -5,6 +5,9 @@ export type LoanWispStoreKitEntitlement = {
   state:
     | "idle"
     | "verified"
+    | "inGracePeriod"
+    | "billingRetry"
+    | "unverified"
     | "pending"
     | "cancelled"
     | "error"
@@ -16,6 +19,11 @@ export type LoanWispStoreKitEntitlement = {
   productType?: "autoRenewable";
   expirationDate?: string | null;
   expirationTimestampMs?: number | null;
+  effectiveExpirationTimestampMs?: number | null;
+  signedDateTimestampMs?: number | null;
+  transactionId?: string | null;
+  sourceSessionId?: string | null;
+  revision?: number | null;
   message?: string;
 };
 

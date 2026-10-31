@@ -1,4 +1,4 @@
-/* global module, process */
+/* global module, process, URL */
 
 const SAMPLE_ANDROID_APP_ID = "ca-app-pub-3940256099942544~3347511713";
 const SAMPLE_IOS_APP_ID = "ca-app-pub-3940256099942544~1458002511";
@@ -13,6 +13,10 @@ if (
 }
 const TERMS_URL =
   process.env.EXPO_PUBLIC_TERMS_URL || "https://example.com/loanwisp/terms";
+const PRIVACY_URL =
+  process.env.EXPO_PUBLIC_PRIVACY_URL || "https://example.com/loanwisp/privacy";
+const SUPPORT_URL =
+  process.env.EXPO_PUBLIC_SUPPORT_URL || "https://example.com/loanwisp/support";
 const isProduction =
   process.env.EAS_BUILD_PROFILE === "production" ||
   process.env.EXPO_PUBLIC_BUILD_PROFILE === "production";
@@ -27,6 +31,19 @@ const requiredProductionIds = {
 };
 const isPlaceholder = (value) =>
   !value || /3940256099942544|example|placeholder|your[-_.]?/i.test(value);
+const requiredProductionLegalUrls = {
+  EXPO_PUBLIC_PRIVACY_URL: process.env.EXPO_PUBLIC_PRIVACY_URL,
+  EXPO_PUBLIC_TERMS_URL: process.env.EXPO_PUBLIC_TERMS_URL,
+  EXPO_PUBLIC_SUPPORT_URL: process.env.EXPO_PUBLIC_SUPPORT_URL,
+};
+const isInvalidLegalUrl = (value) => {
+  if (isPlaceholder(value)) return true;
+  try {
+    return new URL(value).protocol !== "https:";
+  } catch {
+    return true;
+  }
+};
 if (isProduction) {
   const invalid = Object.entries(requiredProductionIds)
     .filter(([, value]) => isPlaceholder(value))
@@ -34,6 +51,13 @@ if (isProduction) {
   if (invalid.length)
     throw new Error(
       `Production AdMob configuration is missing or contains test/placeholders: ${invalid.join(", ")}`,
+    );
+  const invalidLegalUrls = Object.entries(requiredProductionLegalUrls)
+    .filter(([, value]) => isInvalidLegalUrl(value))
+    .map(([key]) => key);
+  if (invalidLegalUrls.length)
+    throw new Error(
+      `Production legal URLs must be non-placeholder HTTPS URLs: ${invalidLegalUrls.join(", ")}`,
     );
 }
 
@@ -61,5 +85,7 @@ module.exports = ({ config }) => ({
     proProductId: PRO_PRODUCT_ID,
     subscriptionTarget: "$2.99/year",
     termsUrl: TERMS_URL,
+    privacyUrl: PRIVACY_URL,
+    supportUrl: SUPPORT_URL,
   },
 });

@@ -8,6 +8,9 @@ export type PurchaseState =
   | "idle"
   | "loading"
   | "verified"
+  | "inGracePeriod"
+  | "billingRetry"
+  | "unverified"
   | "pending"
   | "cancelled"
   | "error"
@@ -23,6 +26,11 @@ export type Entitlement = {
   productType?: "autoRenewable";
   expirationDate?: string | null;
   expirationTimestampMs?: number | null;
+  effectiveExpirationTimestampMs?: number | null;
+  signedDateTimestampMs?: number | null;
+  transactionId?: string | null;
+  sourceSessionId?: string | null;
+  revision?: number | null;
   message?: string;
 };
 export type StoreKitAdapter = {
@@ -72,7 +80,7 @@ const normalizeNativeEntitlement = (entitlement: Entitlement): Entitlement => {
   if (!normalized.isPro) return normalized;
   if (
     normalized.productType !== "autoRenewable" ||
-    !normalized.expirationTimestampMs
+    !normalized.effectiveExpirationTimestampMs
   ) {
     return {
       ...normalized,
@@ -81,7 +89,7 @@ const normalizeNativeEntitlement = (entitlement: Entitlement): Entitlement => {
       message: "Verified subscription expiration is unavailable.",
     };
   }
-  if (normalized.expirationTimestampMs <= Date.now()) {
+  if (normalized.effectiveExpirationTimestampMs <= Date.now()) {
     return { ...normalized, isPro: false, state: "expired" };
   }
   return normalized;

@@ -72,12 +72,46 @@ describe("annual Pro subscription source", () => {
 
     expect(swift).toContain(".autoRenewable");
     expect(swift).toContain("expirationDate");
-    expect(swift).toContain("cachedExpirationDate");
+    expect(swift).toContain("cachedEntitlement");
     expect(swift).toContain("Transaction.currentEntitlements");
     expect(swift).toContain("Transaction.latest(for: productId)");
     expect(swift).toContain("Transaction.updates");
-    expect(swift).toMatch(/expirationDate\s*>\s*now/);
+    expect(swift).toMatch(/expiration\s*>\s*now/);
     expect(swift).not.toMatch(/UserDefaults\.standard\.bool/);
     expect(swift).not.toMatch(/cache\(true/);
+  });
+
+  it("handles verified billing grace periods without native expiry timers", () => {
+    const swift = read("modules/loanwisp-storekit/ios/LoanWispStoreKitModule.swift");
+
+    expect(swift).toContain("Product.SubscriptionInfo.Status");
+    expect(swift).toContain("gracePeriodExpirationDate");
+    expect(swift).toContain(".inGracePeriod");
+    expect(swift).toContain(".inBillingRetryPeriod");
+    expect(swift).toContain(".subscribed");
+    expect(swift).toContain(".expired");
+    expect(swift).toContain(".revoked");
+    expect(swift).toContain("guard case .verified(let renewalInfo)");
+    expect(swift).toContain("guard case .verified(let transaction)");
+    expect(swift).not.toContain("expirationTasks");
+    expect(swift).not.toContain("scheduleExpiration");
+    expect(swift).toContain("signedDateTimestampMs");
+    expect(swift).toContain("transactionId");
+  });
+
+  it("re-queries StoreKit at the effective boundary with ordering guards", () => {
+    const app = read("App.tsx");
+    const ordering = read("src/services/entitlementOrdering.ts");
+
+    expect(app).toContain("refreshEntitlement");
+    expect(app).toContain("effectiveExpirationTimestampMs");
+    expect(app).not.toMatch(/isPro:\s*false,\s*state:\s*"expired"/);
+    expect(ordering).toContain("signedDateTimestampMs");
+    expect(ordering).toContain("denialPriority");
+  });
+
+  it("shows explicit feedback when restore finds no active subscription", () => {
+    const app = read("App.tsx");
+    expect(app).toContain("No active subscription found");
   });
 });

@@ -2,12 +2,22 @@ import ExpoModulesCore
 import StoreKit
 
 /// StoreKit 2 bridge for LoanWisp's annual auto-renewable Pro subscription.
-/// Access is derived only from verified, unrevoked, unexpired transactions.
+/// All mutable StoreKit/cache state is isolated to the main actor. Expiration
+/// boundaries are re-queried by JavaScript; native timers never grant or revoke.
+@MainActor
 public final class LoanWispStoreKitModule: Module {
+  private struct CachedEntitlement: Codable {
+    let effectiveExpiration: Date
+    let signedDate: Date
+    let transactionId: String
+    let state: String
+  }
+
   private let proProductId = "com.dtyler.loanwisp.pro.annual"
-  private let cacheKey = "loanwisp.pro.verifiedExpiration"
+  private let cacheKey = "loanwisp.pro.verifiedEffectiveExpiration"
+  private let sourceSessionId = UUID().uuidString
   private var updatesTask: Task<Void, Never>?
-  private var expirationTasks: [String: Task<Void, Never>] = [:]
+  private var revision = 0
 
   public func definition() -> ModuleDefinition {
     Name("LoanWispStoreKit")
@@ -18,78 +28,54 @@ public final class LoanWispStoreKitModule: Module {
     }
     OnDestroy {
       self.updatesTask?.cancel()
-      self.expirationTasks.values.forEach { $0.cancel() }
-      self.expirationTasks.removeAll()
     }
 
     AsyncFunction("getEntitlement") { (productId: String) async -> [String: Any?] in
-      guard productId == self.proProductId else {
-        return self.payload(false, "error", nil, productId, "Unexpected product identifier", nil)
-      }
-      let loadedProduct = try? await self.product(productId)
-      if let loadedProduct, !self.isAnnualSubscription(loadedProduct) {
-        self.clearCachedExpiration(productId)
-        return self.payload(false, "wrongProductType", loadedProduct.displayPrice, productId, "Expected an auto-renewable subscription", nil)
-      }
-      return await self.currentEntitlement(
-        productId: productId,
-        displayPrice: loadedProduct?.displayPrice
-      )
+      await self.refresh(productId: productId).payload
     }
 
     AsyncFunction("purchase") { (productId: String) async throws -> [String: Any?] in
       guard productId == self.proProductId else {
-        return self.payload(false, "error", nil, productId, "Unexpected product identifier", nil)
+        return self.payload(false, "error", nil, productId, "Unexpected product identifier", nil, nil, nil, self.nextRevision())
       }
       guard let product = try await self.product(productId) else {
-        return self.payload(false, "error", nil, productId, "Product unavailable", nil)
+        return self.payload(false, "error", nil, productId, "Product unavailable", nil, nil, nil, self.nextRevision())
       }
       guard self.isAnnualSubscription(product) else {
-        self.clearCachedExpiration(productId)
-        return self.payload(false, "wrongProductType", product.displayPrice, productId, "Expected a one-year auto-renewable subscription", nil)
+        self.clearCachedEntitlement()
+        return self.payload(false, "wrongProductType", product.displayPrice, productId, "Expected a one-year auto-renewable subscription", nil, nil, nil, self.nextRevision())
       }
 
       switch try await product.purchase() {
       case .success(let verification):
         switch verification {
         case .verified(let transaction):
-          let result = self.evaluate(
-            transaction,
-            productId: productId,
-            displayPrice: product.displayPrice,
-            now: Date(),
-            cacheIfActive: true
-          )
           await transaction.finish()
-          return result
-        case .unverified(_, let error):
-          self.clearCachedExpiration(productId)
-          return self.payload(false, "error", product.displayPrice, productId, error.localizedDescription, nil)
+          return await self.refresh(productId: productId, loadedProduct: product).payload
+        case .unverified(let transaction, let error):
+          return self.payload(false, "unverified", product.displayPrice, productId, error.localizedDescription, transaction.expirationDate, transaction.signedDate, String(transaction.id), self.nextRevision())
         }
       case .pending:
-        return self.payload(false, "pending", product.displayPrice, productId, nil, nil)
+        return self.payload(false, "pending", product.displayPrice, productId, nil, nil, nil, nil, self.nextRevision())
       case .userCancelled:
-        return self.payload(false, "cancelled", product.displayPrice, productId, nil, nil)
+        return self.payload(false, "cancelled", product.displayPrice, productId, nil, nil, nil, nil, self.nextRevision())
       @unknown default:
-        return self.payload(false, "error", product.displayPrice, productId, "Unknown purchase state", nil)
+        return self.payload(false, "error", product.displayPrice, productId, "Unknown purchase state", nil, nil, nil, self.nextRevision())
       }
     }
 
     AsyncFunction("restore") { (productId: String) async throws -> [String: Any?] in
       guard productId == self.proProductId else {
-        return self.payload(false, "error", nil, productId, "Unexpected product identifier", nil)
+        return self.payload(false, "error", nil, productId, "Unexpected product identifier", nil, nil, nil, self.nextRevision())
       }
       try await AppStore.sync()
-      let loadedProduct = try? await self.product(productId)
-      if let loadedProduct, !self.isAnnualSubscription(loadedProduct) {
-        self.clearCachedExpiration(productId)
-        return self.payload(false, "wrongProductType", loadedProduct.displayPrice, productId, "Expected an auto-renewable subscription", nil)
-      }
-      return await self.currentEntitlement(
-        productId: productId,
-        displayPrice: loadedProduct?.displayPrice
-      )
+      return await self.refresh(productId: productId).payload
     }
+  }
+
+  private func nextRevision() -> Int {
+    revision += 1
+    return revision
   }
 
   private func product(_ id: String) async throws -> Product? {
@@ -102,155 +88,225 @@ public final class LoanWispStoreKitModule: Module {
       product.subscription?.subscriptionPeriod.value == 1
   }
 
-  private func currentEntitlement(productId: String, displayPrice: String?) async -> [String: Any?] {
+  private func refresh(
+    productId: String,
+    loadedProduct: Product? = nil
+  ) async -> (payload: [String: Any?], isCurrent: Bool) {
+    let queryRevision = nextRevision()
+    guard productId == proProductId else {
+      return (payload(false, "error", nil, productId, "Unexpected product identifier", nil, nil, nil, queryRevision), true)
+    }
+
+    let product = loadedProduct ?? (try? await self.product(productId))
+    if let product, !isAnnualSubscription(product) {
+      if queryRevision == revision { clearCachedEntitlement() }
+      return (payload(false, "wrongProductType", product.displayPrice, productId, "Expected a one-year auto-renewable subscription", nil, nil, nil, queryRevision), queryRevision == revision)
+    }
+
+    let result = await currentEntitlement(
+      productId: productId,
+      product: product,
+      displayPrice: product?.displayPrice,
+      queryRevision: queryRevision
+    )
+    return (result, queryRevision == revision)
+  }
+
+  private func currentEntitlement(
+    productId: String,
+    product: Product?,
+    displayPrice: String?,
+    queryRevision: Int
+  ) async -> [String: Any?] {
     let now = Date()
 
+    if let subscription = product?.subscription,
+       let statuses = try? await subscription.status {
+      let matching = statuses.filter { status in
+        switch status.transaction {
+        case .verified(let transaction): return transaction.productID == productId
+        case .unverified(let transaction, _): return transaction.productID == productId
+        }
+      }
+      if !matching.isEmpty {
+        let candidates = matching.map {
+          evaluateStatus($0, productId: productId, displayPrice: displayPrice, now: now, revision: queryRevision)
+        }
+        let selected = candidates.reduce(candidates[0], preferNewerPayload)
+        applyCacheIfCurrent(selected, queryRevision: queryRevision)
+        return selected
+      }
+    }
+
+    // Signed current entitlements remain useful offline when subscription status
+    // cannot be loaded. They can grant only through the verified transaction expiry.
     for await result in Transaction.currentEntitlements {
       switch result {
       case .verified(let transaction) where transaction.productID == productId:
-        return evaluate(
-          transaction,
-          productId: productId,
-          displayPrice: displayPrice,
-          now: now,
-          cacheIfActive: true
-        )
+        let evaluated = evaluateTransaction(transaction, displayPrice: displayPrice, now: now, revision: queryRevision)
+        applyCacheIfCurrent(evaluated, queryRevision: queryRevision)
+        return evaluated
       case .unverified(let transaction, let error) where transaction.productID == productId:
-        clearCachedExpiration(productId)
-        return payload(false, "error", displayPrice, productId, error.localizedDescription, nil)
+        let denied = payload(false, "unverified", displayPrice, productId, error.localizedDescription, transaction.expirationDate, transaction.signedDate, String(transaction.id), queryRevision)
+        applyCacheIfCurrent(denied, queryRevision: queryRevision)
+        return denied
       default:
         continue
       }
     }
 
-    // latest(for:) is used only to invalidate revoked, refunded, mistyped, or expired
-    // subscriptions. Its historical transaction never reactivates access.
+    // A historical latest transaction can only deny; it never reactivates access.
     if let latest = await Transaction.latest(for: productId) {
       switch latest {
       case .verified(let transaction):
-        if transaction.productType != .autoRenewable ||
-            transaction.revocationDate != nil ||
-            transaction.expirationDate == nil ||
-            transaction.expirationDate! <= now {
-          return evaluate(
-            transaction,
-            productId: productId,
-            displayPrice: displayPrice,
-            now: now,
-            cacheIfActive: false
-          )
+        if transaction.productType != .autoRenewable || transaction.revocationDate != nil || transaction.expirationDate == nil || transaction.expirationDate! <= now {
+          let denied = evaluateTransaction(transaction, displayPrice: displayPrice, now: now, revision: queryRevision)
+          applyCacheIfCurrent(denied, queryRevision: queryRevision)
+          return denied
         }
-      case .unverified(_, let error):
-        clearCachedExpiration(productId)
-        return payload(false, "error", displayPrice, productId, error.localizedDescription, nil)
+      case .unverified(let transaction, let error):
+        let denied = payload(false, "unverified", displayPrice, productId, error.localizedDescription, transaction.expirationDate, transaction.signedDate, String(transaction.id), queryRevision)
+        applyCacheIfCurrent(denied, queryRevision: queryRevision)
+        return denied
       }
     }
 
-    // StoreKit normally supplies signed current entitlements offline. This final
-    // fallback grants access only until the last verified expiration timestamp.
-    if let expirationDate = cachedExpirationDate(productId), expirationDate > now {
-      scheduleExpiration(productId, expirationDate)
-      return payload(true, "verified", displayPrice, productId, "Offline cached entitlement", expirationDate)
+    // Offline fallback is bounded by the last verified transaction expiry or
+    // verified grace-period boundary and carries its original ordering metadata.
+    if let cached = cachedEntitlement(), cached.effectiveExpiration > now {
+      return payload(true, cached.state, displayPrice, productId, "Offline cached entitlement", cached.effectiveExpiration, cached.signedDate, cached.transactionId, queryRevision)
     }
 
-    clearCachedExpiration(productId)
-    return payload(false, "idle", displayPrice, productId, nil, nil)
+    if queryRevision == revision { clearCachedEntitlement() }
+    return payload(false, "idle", displayPrice, productId, nil, nil, nil, nil, queryRevision)
   }
 
-  private func evaluate(
-    _ transaction: Transaction,
+  private func evaluateStatus(
+    _ status: Product.SubscriptionInfo.Status,
     productId: String,
     displayPrice: String?,
     now: Date,
-    cacheIfActive: Bool
+    revision: Int
   ) -> [String: Any?] {
+    guard case .verified(let transaction) = status.transaction else {
+      let transaction = status.transaction.unsafePayloadValue
+      return payload(false, "unverified", displayPrice, productId, "Subscription transaction could not be verified", transaction.expirationDate, transaction.signedDate, String(transaction.id), revision)
+    }
+    guard case .verified(let renewalInfo) = status.renewalInfo else {
+      return payload(false, "unverified", displayPrice, productId, "Subscription renewal status could not be verified", transaction.expirationDate, transaction.signedDate, String(transaction.id), revision)
+    }
     guard transaction.productID == productId else {
-      clearCachedExpiration(productId)
-      return payload(false, "error", displayPrice, productId, "Unexpected product identifier", nil)
+      return payload(false, "error", displayPrice, productId, "Unexpected product identifier", nil, transaction.signedDate, String(transaction.id), revision)
     }
     guard transaction.productType == .autoRenewable else {
-      clearCachedExpiration(productId)
-      return payload(false, "wrongProductType", displayPrice, productId, "Expected an auto-renewable subscription", nil)
+      return payload(false, "wrongProductType", displayPrice, productId, "Expected an auto-renewable subscription", nil, transaction.signedDate, String(transaction.id), revision)
     }
     if transaction.revocationDate != nil {
-      clearCachedExpiration(productId)
-      return payload(false, "revoked", displayPrice, productId, nil, transaction.expirationDate)
-    }
-    guard let expirationDate = transaction.expirationDate else {
-      clearCachedExpiration(productId)
-      return payload(false, "error", displayPrice, productId, "Subscription has no expiration date", nil)
-    }
-    guard expirationDate > now else {
-      clearCachedExpiration(productId)
-      return payload(false, "expired", displayPrice, productId, nil, expirationDate)
-    }
-    guard cacheIfActive else {
-      return payload(false, "idle", displayPrice, productId, nil, expirationDate)
+      return payload(false, "revoked", displayPrice, productId, nil, transaction.expirationDate, transaction.signedDate, String(transaction.id), revision)
     }
 
-    cacheVerifiedExpiration(expirationDate, productId)
-    return payload(true, "verified", displayPrice, productId, nil, expirationDate)
+    switch status.state {
+    case .subscribed:
+      guard let expiration = transaction.expirationDate, expiration > now else {
+        return payload(false, "expired", displayPrice, productId, nil, transaction.expirationDate, transaction.signedDate, String(transaction.id), revision)
+      }
+      return payload(true, "verified", displayPrice, productId, nil, expiration, transaction.signedDate, String(transaction.id), revision)
+    case .inGracePeriod:
+      guard let graceBoundary = renewalInfo.gracePeriodExpirationDate, graceBoundary > now else {
+        return payload(false, "expired", displayPrice, productId, "Billing grace period has ended", renewalInfo.gracePeriodExpirationDate, transaction.signedDate, String(transaction.id), revision)
+      }
+      return payload(true, "inGracePeriod", displayPrice, productId, nil, graceBoundary, transaction.signedDate, String(transaction.id), revision)
+    case .inBillingRetryPeriod:
+      return payload(false, "billingRetry", displayPrice, productId, "Billing retry has no verified active grace period", transaction.expirationDate, transaction.signedDate, String(transaction.id), revision)
+    case .expired:
+      return payload(false, "expired", displayPrice, productId, nil, transaction.expirationDate, transaction.signedDate, String(transaction.id), revision)
+    case .revoked:
+      return payload(false, "revoked", displayPrice, productId, nil, transaction.expirationDate, transaction.signedDate, String(transaction.id), revision)
+    @unknown default:
+      return payload(false, "error", displayPrice, productId, "Unknown subscription state", transaction.expirationDate, transaction.signedDate, String(transaction.id), revision)
+    }
+  }
+
+  private func evaluateTransaction(
+    _ transaction: Transaction,
+    displayPrice: String?,
+    now: Date,
+    revision: Int
+  ) -> [String: Any?] {
+    let id = String(transaction.id)
+    guard transaction.productID == proProductId else {
+      return payload(false, "error", displayPrice, proProductId, "Unexpected product identifier", nil, transaction.signedDate, id, revision)
+    }
+    guard transaction.productType == .autoRenewable else {
+      return payload(false, "wrongProductType", displayPrice, proProductId, "Expected an auto-renewable subscription", nil, transaction.signedDate, id, revision)
+    }
+    if transaction.revocationDate != nil {
+      return payload(false, "revoked", displayPrice, proProductId, nil, transaction.expirationDate, transaction.signedDate, id, revision)
+    }
+    guard let expiration = transaction.expirationDate else {
+      return payload(false, "error", displayPrice, proProductId, "Subscription has no expiration date", nil, transaction.signedDate, id, revision)
+    }
+    guard expiration > now else {
+      return payload(false, "expired", displayPrice, proProductId, nil, expiration, transaction.signedDate, id, revision)
+    }
+    return payload(true, "verified", displayPrice, proProductId, nil, expiration, transaction.signedDate, id, revision)
   }
 
   private func observeTransactions() -> Task<Void, Never> {
-    Task(priority: .background) { [weak self] in
+    Task { @MainActor [weak self] in
+      guard let self else { return }
       for await result in Transaction.updates {
-        guard let self else { return }
-        switch result {
-        case .verified(let transaction):
-          guard transaction.productID == self.proProductId else { continue }
-          let update = self.evaluate(
-            transaction,
-            productId: transaction.productID,
-            displayPrice: nil,
-            now: Date(),
-            cacheIfActive: true
-          )
-          self.sendEvent("onEntitlementChanged", update)
-          await transaction.finish()
-        case .unverified(let transaction, let error):
-          guard transaction.productID == self.proProductId else { continue }
-          self.clearCachedExpiration(transaction.productID)
-          self.sendEvent(
-            "onEntitlementChanged",
-            self.payload(false, "error", nil, transaction.productID, error.localizedDescription, nil)
-          )
-        }
+        let transaction = result.unsafePayloadValue
+        guard transaction.productID == self.proProductId else { continue }
+        if case .verified(let verified) = result { await verified.finish() }
+        let refreshed = await self.refresh(productId: self.proProductId)
+        guard refreshed.isCurrent else { continue }
+        self.sendEvent("onEntitlementChanged", refreshed.payload)
       }
     }
   }
 
-  private func cachedExpirationDate(_ productId: String) -> Date? {
-    let timestamp = UserDefaults.standard.double(forKey: "\(cacheKey).\(productId)")
-    return timestamp > 0 ? Date(timeIntervalSince1970: timestamp) : nil
-  }
-
-  private func cacheVerifiedExpiration(_ expirationDate: Date, _ productId: String) {
-    UserDefaults.standard.set(
-      expirationDate.timeIntervalSince1970,
-      forKey: "\(cacheKey).\(productId)"
-    )
-    scheduleExpiration(productId, expirationDate)
-  }
-
-  private func clearCachedExpiration(_ productId: String) {
-    UserDefaults.standard.removeObject(forKey: "\(cacheKey).\(productId)")
-    expirationTasks[productId]?.cancel()
-    expirationTasks[productId] = nil
-  }
-
-  private func scheduleExpiration(_ productId: String, _ expirationDate: Date) {
-    expirationTasks[productId]?.cancel()
-    let delay = max(0, expirationDate.timeIntervalSinceNow)
-    expirationTasks[productId] = Task { [weak self] in
-      try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-      guard !Task.isCancelled, let self else { return }
-      self.clearCachedExpiration(productId)
-      self.sendEvent(
-        "onEntitlementChanged",
-        self.payload(false, "expired", nil, productId, nil, expirationDate)
-      )
+  private func applyCacheIfCurrent(_ value: [String: Any?], queryRevision: Int) {
+    guard queryRevision == revision else { return }
+    let isPro = value["isPro"] as? Bool == true
+    guard isPro,
+          let boundaryMs = value["effectiveExpirationTimestampMs"] as? Double,
+          let signedMs = value["signedDateTimestampMs"] as? Double,
+          let transactionId = value["transactionId"] as? String,
+          let state = value["state"] as? String else {
+      clearCachedEntitlement()
+      return
     }
+    let record = CachedEntitlement(
+      effectiveExpiration: Date(timeIntervalSince1970: boundaryMs / 1_000),
+      signedDate: Date(timeIntervalSince1970: signedMs / 1_000),
+      transactionId: transactionId,
+      state: state
+    )
+    if let data = try? JSONEncoder().encode(record) {
+      UserDefaults.standard.set(data, forKey: cacheKey)
+    }
+  }
+
+  private func cachedEntitlement() -> CachedEntitlement? {
+    guard let data = UserDefaults.standard.data(forKey: cacheKey) else { return nil }
+    return try? JSONDecoder().decode(CachedEntitlement.self, from: data)
+  }
+
+  private func clearCachedEntitlement() {
+    UserDefaults.standard.removeObject(forKey: cacheKey)
+  }
+
+  private func preferNewerPayload(_ left: [String: Any?], _ right: [String: Any?]) -> [String: Any?] {
+    let leftSigned = left["signedDateTimestampMs"] as? Double ?? 0
+    let rightSigned = right["signedDateTimestampMs"] as? Double ?? 0
+    if leftSigned != rightSigned { return rightSigned > leftSigned ? right : left }
+    let leftDenied = left["isPro"] as? Bool != true
+    let rightDenied = right["isPro"] as? Bool != true
+    if leftDenied != rightDenied { return rightDenied ? right : left }
+    let leftBoundary = left["effectiveExpirationTimestampMs"] as? Double ?? 0
+    let rightBoundary = right["effectiveExpirationTimestampMs"] as? Double ?? 0
+    return rightBoundary >= leftBoundary ? right : left
   }
 
   private func payload(
@@ -259,7 +315,10 @@ public final class LoanWispStoreKitModule: Module {
     _ price: String?,
     _ productId: String,
     _ message: String?,
-    _ expirationDate: Date?
+    _ effectiveExpiration: Date?,
+    _ signedDate: Date?,
+    _ transactionId: String?,
+    _ revision: Int
   ) -> [String: Any?] {
     [
       "isPro": isPro,
@@ -268,8 +327,13 @@ public final class LoanWispStoreKitModule: Module {
       "productId": productId,
       "message": message,
       "productType": state == "wrongProductType" ? nil : "autoRenewable",
-      "expirationDate": expirationDate.map { ISO8601DateFormatter().string(from: $0) },
-      "expirationTimestampMs": expirationDate.map { $0.timeIntervalSince1970 * 1_000 }
+      "expirationDate": effectiveExpiration.map { ISO8601DateFormatter().string(from: $0) },
+      "expirationTimestampMs": effectiveExpiration.map { $0.timeIntervalSince1970 * 1_000 },
+      "effectiveExpirationTimestampMs": effectiveExpiration.map { $0.timeIntervalSince1970 * 1_000 },
+      "signedDateTimestampMs": signedDate.map { $0.timeIntervalSince1970 * 1_000 },
+      "transactionId": transactionId,
+      "sourceSessionId": sourceSessionId,
+      "revision": revision
     ]
   }
 }

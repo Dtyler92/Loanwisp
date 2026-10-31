@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   Alert,
@@ -32,6 +32,7 @@ import {
   yearlySchedule,
 } from "./src/engine/loan";
 import { Entitlement, storeKit } from "./src/services/storeKit";
+import { selectNewerEntitlement } from "./src/services/entitlementOrdering";
 import {
   loadDraft,
   loadScenarios,
@@ -1100,6 +1101,8 @@ const purchaseStatus: Partial<Record<Entitlement["state"], string>> = {
   revoked: "This subscription was refunded or revoked.",
   expired: "This subscription has expired. Renew to restore Pro access.",
   wrongProductType: "The App Store product is not configured as a subscription.",
+  billingRetry: "Apple is retrying billing. Pro requires an active grace period.",
+  unverified: "Apple could not verify this subscription.",
   unavailable: "Purchases are unavailable in this build.",
 };
 export default function App() {
@@ -1123,6 +1126,8 @@ export default function App() {
     displayPrice: null,
     productId: storeKit.productId,
   });
+  const entitlementRef = useRef(entitlement);
+  const [storeBusy, setStoreBusy] = useState(false);
   const [privacyState, setPrivacyState] = useState<PrivacyOptionsState>(
     privacyOptions.getState(),
   );
@@ -1133,28 +1138,27 @@ export default function App() {
   } | null>(null);
   const [scenarioName, setScenarioName] = useState("");
   const [nameError, setNameError] = useState("");
-  const refreshEntitlement = () =>
-    storeKit
-      .getEntitlement()
-      .then((next) => {
-        if (next.productId === storeKit.productId) setEntitlement(next);
-      })
-      .catch(() => {
-        setEntitlement((old) => ({ ...old, isPro: false, state: "error" }));
+  const applyEntitlement = useCallback((next: Entitlement) => {
+    const selected = selectNewerEntitlement(entitlementRef.current, next);
+    entitlementRef.current = selected;
+    setEntitlement((current) => selectNewerEntitlement(current, selected));
+    return selected;
+  }, []);
+  const refreshEntitlement = useCallback(async () => {
+    try {
+      applyEntitlement(await storeKit.getEntitlement());
+    } catch {
+      applyEntitlement({
+        isPro: false,
+        state: "error",
+        displayPrice: entitlementRef.current.displayPrice,
+        productId: storeKit.productId,
+        message: "Apple could not refresh the subscription.",
       });
+    }
+  }, [applyEntitlement]);
   useEffect(() => {
     let active = true;
-    const refreshWhileActive = () =>
-      storeKit
-        .getEntitlement()
-        .then((next) => {
-          if (active && next.productId === storeKit.productId)
-            setEntitlement(next);
-        })
-        .catch(() => {
-          if (active)
-            setEntitlement((old) => ({ ...old, isPro: false, state: "error" }));
-        });
     void loadScenarios()
       .then((items) => {
         if (active) setScenarios(items);
@@ -1162,14 +1166,14 @@ export default function App() {
       .finally(() => {
         if (active) setScenariosHydrated(true);
       });
-    void refreshWhileActive();
+    void refreshEntitlement();
     const removeEntitlementListener = storeKit.onEntitlementChanged((next) => {
-      if (active && next.productId === storeKit.productId) setEntitlement(next);
+      if (active) applyEntitlement(next);
     });
     const appStateSubscription = AppState.addEventListener(
       "change",
       (state) => {
-        if (state === "active") void refreshWhileActive();
+        if (state === "active") void refreshEntitlement();
       },
     );
     const removePrivacyListener = privacyOptions.subscribe(setPrivacyState);
@@ -1180,28 +1184,36 @@ export default function App() {
       appStateSubscription.remove();
       removePrivacyListener();
     };
-  }, []);
+  }, [applyEntitlement, refreshEntitlement]);
   useEffect(() => {
-    if (!entitlement.isPro || !entitlement.expirationTimestampMs) return;
+    const boundary = entitlement.effectiveExpirationTimestampMs;
+    if (!entitlement.isPro || !boundary) return;
+    const version = `${entitlement.sourceSessionId || ""}:${entitlement.revision || 0}:${entitlement.signedDateTimestampMs || 0}:${boundary}`;
     let timeout: ReturnType<typeof setTimeout>;
-    const expireWhenDue = () => {
-      const remaining = entitlement.expirationTimestampMs! - Date.now();
+    const refreshWhenDue = () => {
+      const current = entitlementRef.current;
+      const currentVersion = `${current.sourceSessionId || ""}:${current.revision || 0}:${current.signedDateTimestampMs || 0}:${current.effectiveExpirationTimestampMs || 0}`;
+      if (currentVersion !== version) return;
+      const remaining = boundary - Date.now();
       if (remaining <= 0) {
-        setEntitlement((current) => ({
-          ...current,
-          isPro: false,
-          state: "expired",
-        }));
+        void refreshEntitlement();
         return;
       }
       timeout = setTimeout(
-        expireWhenDue,
+        refreshWhenDue,
         Math.min(remaining + 50, 2_147_483_647),
       );
     };
-    expireWhenDue();
+    refreshWhenDue();
     return () => clearTimeout(timeout);
-  }, [entitlement.isPro, entitlement.expirationTimestampMs]);
+  }, [
+    entitlement.effectiveExpirationTimestampMs,
+    entitlement.isPro,
+    entitlement.revision,
+    entitlement.signedDateTimestampMs,
+    entitlement.sourceSessionId,
+    refreshEntitlement,
+  ]);
   useEffect(() => {
     if (saveRequest)
       AccessibilityInfo.announceForAccessibility("Name this scenario dialog");
@@ -1355,21 +1367,42 @@ export default function App() {
     />
   );
   const purchase = async () => {
-    setEntitlement((old) => ({ ...old, state: "loading" }));
+    setStoreBusy(true);
     try {
       const next = await storeKit.purchase();
-      setEntitlement(next);
-      if (next.isPro) setPaywall(false);
+      const applied = applyEntitlement(next);
+      if (applied.isPro) setPaywall(false);
     } catch {
-      setEntitlement((old) => ({ ...old, isPro: false, state: "error" }));
+      applyEntitlement({
+        isPro: false,
+        state: "error",
+        displayPrice: entitlementRef.current.displayPrice,
+        productId: storeKit.productId,
+      });
+    } finally {
+      setStoreBusy(false);
     }
   };
   const restore = async () => {
-    setEntitlement((old) => ({ ...old, state: "loading" }));
+    setStoreBusy(true);
     try {
-      setEntitlement(await storeKit.restore());
+      const next = await storeKit.restore();
+      const applied = applyEntitlement(next);
+      if (!applied.isPro) {
+        Alert.alert(
+          "No active subscription found",
+          "No active LoanWisp Pro subscription is available to restore for this Apple ID.",
+        );
+      }
     } catch {
-      setEntitlement((old) => ({ ...old, isPro: false, state: "error" }));
+      applyEntitlement({
+        isPro: false,
+        state: "error",
+        displayPrice: entitlementRef.current.displayPrice,
+        productId: storeKit.productId,
+      });
+    } finally {
+      setStoreBusy(false);
     }
   };
   const showPrivacyChoices = async () => {
@@ -1462,7 +1495,9 @@ export default function App() {
               />
             )}
             <AdBanner
-              eligible={entitlement.state !== "loading" && !entitlement.isPro}
+              eligible={
+                entitlement.state !== "loading" && !storeBusy && !entitlement.isPro
+              }
             />
           </ScrollView>
           <View
@@ -1681,9 +1716,9 @@ export default function App() {
               accessibilityRole="button"
               accessibilityLabel="Subscribe to Pro annually"
               accessibilityState={{
-                disabled: entitlement.state === "loading" || !purchaseReady,
+                disabled: storeBusy || !purchaseReady,
               }}
-              disabled={entitlement.state === "loading" || !purchaseReady}
+              disabled={storeBusy || !purchaseReady}
               onPress={() => void purchase()}
               style={[
                 s.buy,
@@ -1692,7 +1727,7 @@ export default function App() {
               ]}
             >
               <Text style={s.buyText}>
-                {entitlement.state === "loading"
+                {storeBusy
                   ? "Checking…"
                   : storeKit.isDevelopmentSimulation
                     ? "Enable development Pro"
