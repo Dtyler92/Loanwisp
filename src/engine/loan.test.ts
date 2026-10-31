@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSchedule, calculateMortgage, validateLoan } from './loan';
+import { buildSchedule, calculateMortgage, convertTermValue, termToMonths, validateLoan } from './loan';
 
 describe('integer-cent amortization engine', () => {
   it('keeps principal and schedule exactly consistent', () => {
@@ -27,6 +27,43 @@ describe('integer-cent amortization engine', () => {
     expect(result.financedCents).toBe(0);
     expect(result.monthlyTotalCents).toBe(0);
     expect(result.schedule).toEqual([]);
+  });
+
+  it('matches independently published fixed-payment references', () => {
+    const mortgage = buildSchedule({ principalCents: 100_000_00, annualRatePercent: 6, termMonths: 360, startDate: '2026-01-01' });
+    const personal = buildSchedule({ principalCents: 25_000_00, annualRatePercent: 8.25, termMonths: 60, startDate: '2026-01-01' });
+    expect(mortgage.regularPaymentCents).toBe(59_956); // formula reference: $599.550525…
+    expect(personal.regularPaymentCents).toBe(50_991); // formula reference: $509.906291…
+  });
+
+  it('reports a complete mortgage housing breakdown with nonzero expenses', () => {
+    const result = calculateMortgage({ priceCents: 400_000_00, downPaymentCents: 80_000_00, annualRatePercent: 6, termMonths: 360, annualTaxesCents: 4_800_00, annualInsuranceCents: 1_200_00, monthlyHoaCents: 25_000, monthlyPmiCents: 10_000, extraPrincipalCents: 5_000, firstPaymentDate: '2026-01-01' });
+    expect(result.monthlyTaxesCents).toBe(40_000);
+    expect(result.monthlyInsuranceCents).toBe(10_000);
+    expect(result.monthlyTotalCents).toBe(result.regularPaymentCents + 40_000 + 10_000 + 25_000 + 10_000 + 5_000);
+  });
+
+  it('keeps expenses in a 100% down mortgage total', () => {
+    const result = calculateMortgage({ priceCents: 50_000_00, downPaymentCents: 50_000_00, annualRatePercent: 7, termMonths: 360, annualTaxesCents: 1_200_00, annualInsuranceCents: 600_00, monthlyHoaCents: 10_000, monthlyPmiCents: 0, extraPrincipalCents: 0, firstPaymentDate: '2026-01-01' });
+    expect(result.financedCents).toBe(0);
+    expect(result.monthlyTotalCents).toBe(25_000);
+    expect(result.schedule).toEqual([]);
+  });
+
+  it('converts precise terms to safe integer months', () => {
+    expect(termToMonths('60', 'months')).toBe(60);
+    expect(termToMonths('5', 'years')).toBe(60);
+    expect(termToMonths('2.5', 'years')).toBe(30);
+    expect(termToMonths('2.51', 'years')).toBeNull();
+    expect(termToMonths('', 'months')).toBeNull();
+    const oneMonthInYears = convertTermValue('1', 'months', 'years');
+    expect(oneMonthInYears).toBe('0.08333333333333333');
+    expect(convertTermValue(oneMonthInYears, 'years', 'months')).toBe('1');
+    expect(termToMonths(oneMonthInYears, 'years')).toBe(1);
+  });
+
+  it('rejects impossible calendar dates', () => {
+    expect(() => buildSchedule({ principalCents: 100_00, annualRatePercent: 5, termMonths: 12, startDate: '2026-02-30' })).toThrow(/date/i);
   });
 
   it('rejects empty, negative, over-price down payment, zero term, and unsupported ranges', () => {

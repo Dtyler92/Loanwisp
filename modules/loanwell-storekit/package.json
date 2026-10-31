@@ -1,0 +1,18 @@
+{
+  "name": "loanwell-storekit",
+  "version": "1.0.0",
+  "description": "Local Expo StoreKit 2 module for Loanwell",
+  "main": "index.ts",
+  "types": "index.ts",
+  "files": [
+    "index.ts",
+    "expo-module.config.json",
+    "ios"
+  ],
+  "peerDependencies": {
+    "expo": ">=58.0.0",
+    "react": "*",
+    "react-native": "*"
+  },
+  "private": true
+}

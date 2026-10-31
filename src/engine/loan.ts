@@ -37,6 +37,29 @@ export type MortgageInput = {
 };
 
 const MAX_TERM_MONTHS = 1200;
+export type TermUnit = 'months' | 'years';
+
+export function convertTermValue(value: string, from: TermUnit, to: TermUnit): string {
+  if (from === to || !value.trim()) return value;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return value;
+  return String(to === 'years' ? parsed / 12 : parsed * 12);
+}
+
+export function termToMonths(value: string, unit: TermUnit): number | null {
+  if (!value.trim()) return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  const months = unit === 'years' ? parsed * 12 : parsed;
+  return Number.isSafeInteger(months) && months <= MAX_TERM_MONTHS ? months : null;
+}
+
+export function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 const dateAtMonth = (iso: string, offset: number) => {
   const base = new Date(`${iso.slice(0, 10)}T12:00:00Z`);
   const day = base.getUTCDate();
@@ -62,7 +85,7 @@ export function buildSchedule(input: LoanInput): LoanResult {
   if (errors.length) throw new Error(errors.join(' '));
   if (!Number.isFinite(input.extraPaymentCents ?? 0) || (input.extraPaymentCents ?? 0) < 0) throw new Error('Extra payment cannot be negative or empty.');
   const start = input.startDate || new Date().toISOString().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || Number.isNaN(new Date(`${start}T12:00:00Z`).getTime())) throw new Error('First payment date must use YYYY-MM-DD.');
+  if (!isValidIsoDate(start)) throw new Error('First payment date must be a real date using YYYY-MM-DD.');
   const principal = Math.round(input.principalCents);
   const extra = Math.round(input.extraPaymentCents ?? 0);
   if (principal === 0) return { regularPaymentCents: 0, schedule: [], totalInterestCents: 0, totalPaidCents: 0, payoffDate: start };
