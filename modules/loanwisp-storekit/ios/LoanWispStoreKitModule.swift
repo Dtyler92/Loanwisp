@@ -3,12 +3,12 @@ import StoreKit
 
 /// StoreKit 2 source scaffold for the production iOS development build.
 /// Entitlement is derived only from verified, unrevoked current transactions.
-public final class LoanwellStoreKitModule: Module {
-  private let cacheKey = "loanwell.pro.lastVerified"
+public final class LoanWispStoreKitModule: Module {
+  private let cacheKey = "loanwisp.pro.lastVerified"
   private var updatesTask: Task<Void, Never>?
 
   public func definition() -> ModuleDefinition {
-    Name("LoanwellStoreKit")
+    Name("LoanWispStoreKit")
     Events("onEntitlementChanged")
 
     OnCreate {

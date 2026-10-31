@@ -1,7 +1,7 @@
 {
-  "name": "loanwell-storekit",
+  "name": "loanwisp-storekit",
   "version": "1.0.0",
-  "description": "Local Expo StoreKit 2 module for Loanwell",
+  "description": "Local Expo StoreKit 2 module for LoanWisp",
   "main": "index.ts",
   "types": "index.ts",
   "files": [

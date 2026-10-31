@@ -1,6 +1,6 @@
-# Loanwell design
+# LoanWisp design
 
-Loanwell is an iPhone-first calculator that stays calm for consequential decisions while keeping essential results fast.
+LoanWisp is an iPhone-first calculator that stays calm for consequential decisions while keeping essential results fast.
 
 ## Visual system
 - Warm parchment, ivory cards, terracotta accent, and a cocoa dark mode; color is never the only state cue.

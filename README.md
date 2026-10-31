@@ -1,4 +1,4 @@
-# Loanwell
+# LoanWisp
 
 An iPhone-first, local-only mortgage and installment-loan calculator built with Expo, React Native, and TypeScript.
 

@@ -1365,12 +1365,12 @@ export default function App() {
     process.env.EXPO_PUBLIC_PRIVACY_URL ||
     (Platform.OS === "web"
       ? "/privacy.md"
-      : "https://example.com/loanwell/privacy");
+      : "https://example.com/loanwisp/privacy");
   const supportUrl =
     process.env.EXPO_PUBLIC_SUPPORT_URL ||
     (Platform.OS === "web"
       ? "/support.md"
-      : "https://example.com/loanwell/support");
+      : "https://example.com/loanwisp/support");
   return (
     <SafeAreaProvider>
       <SafeAreaView style={[s.safe, { backgroundColor: t.bg }]}>
@@ -1381,7 +1381,7 @@ export default function App() {
         >
           <View style={[s.top, { borderColor: t.border }]}>
             <View>
-              <Text style={[s.brand, { color: t.text }]}>Loanwell</Text>
+              <Text style={[s.brand, { color: t.text }]}>LoanWisp</Text>
               <Text style={[s.tiny, { color: t.muted }]}>
                 {loaded ? `Editing · ${loaded.name}` : "Private by design"}
               </Text>
@@ -1514,7 +1514,7 @@ export default function App() {
               t={t}
               label={
                 entitlement.isPro
-                  ? "Loanwell Pro · Active"
+                  ? "LoanWisp Pro · Active"
                   : `Upgrade to Pro · ${entitlement.displayPrice || (storeKit.available ? "Loading…" : "Unavailable")}`
               }
               onPress={() => setPaywall(true)}
@@ -1555,7 +1555,7 @@ export default function App() {
               label="Reset local data"
               onPress={() =>
                 Alert.alert(
-                  "Reset Loanwell?",
+                  "Reset LoanWisp?",
                   "Permanently remove saved scenarios?",
                   [
                     { text: "Cancel" },
@@ -1586,7 +1586,7 @@ export default function App() {
           animationType={reducedMotion ? "none" : "slide"}
           onRequestClose={() => setPaywall(false)}
         >
-          <Sheet t={t} title="Loanwell Pro" close={() => setPaywall(false)}>
+          <Sheet t={t} title="LoanWisp Pro" close={() => setPaywall(false)}>
             <Text style={[s.price, { color: t.accent }]}>
               {entitlement.displayPrice ||
                 (storeKit.available ? "Localized price" : "Unavailable")}

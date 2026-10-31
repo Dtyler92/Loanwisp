@@ -3,9 +3,9 @@
 This checkout is development-safe. Native purchases fail closed when StoreKit is absent, development ads use Google's samples/TestIds, and release configuration rejects missing, sample, or placeholder AdMob identifiers. No live identifiers are committed.
 
 ## StoreKit / iOS
-1. Replace `com.example.loanwell` with the stable bundle identifier.
+1. Replace `com.example.loanwisp` with the stable bundle identifier.
 2. Create one App Store Connect non-consumable and set `EXPO_PUBLIC_PRO_PRODUCT_ID`. Keep rendering StoreKit's localized `displayPrice`.
-3. `modules/loanwell-storekit` is an npm-wired local Expo module. Its typed event bridge reports `onEntitlementChanged`; the app filters by product ID, removes the listener on cleanup, and refreshes entitlement whenever the app returns to the foreground.
+3. `modules/loanwisp-storekit` is an npm-wired local Expo module. Its typed event bridge reports `onEntitlementChanged`; the app filters by product ID, removes the listener on cleanup, and refreshes entitlement whenever the app returns to the foreground.
 4. The non-native adapter never grants Pro. A simulated entitlement exists only when both React Native `__DEV__` and `EXPO_PUBLIC_ENABLE_DEV_PRO=true` are present. Never set that flag in a release environment.
 5. Device-test success, cancellation, pending/Ask to Buy, restore, refund/revocation, reinstall, offline cache, foreground reconciliation, and transaction updates.
 
@@ -24,7 +24,7 @@ EXPO_PUBLIC_ADMOB_ANDROID_APP_ID=ca-app-pub-<publisher>~<app>
 EXPO_PUBLIC_ADMOB_IOS_APP_ID=ca-app-pub-<publisher>~<app>
 EXPO_PUBLIC_ADMOB_ANDROID_BANNER_ID=ca-app-pub-<publisher>/<unit>
 EXPO_PUBLIC_ADMOB_IOS_BANNER_ID=ca-app-pub-<publisher>/<unit>
-EXPO_PUBLIC_PRO_PRODUCT_ID=com.yourcompany.loanwell.pro.lifetime
+EXPO_PUBLIC_PRO_PRODUCT_ID=com.yourcompany.loanwisp.pro.lifetime
 EXPO_PUBLIC_PRIVACY_URL=https://your-domain.example/privacy
 EXPO_PUBLIC_SUPPORT_URL=https://your-domain.example/support
 ```
@@ -34,7 +34,7 @@ EXPO_PUBLIC_SUPPORT_URL=https://your-domain.example/support
 Configure the Google UMP message in AdMob for every served region. Do not add ATT unless the final setup actually performs cross-app tracking; if that changes, update permission copy, consent UX, policy, and store privacy labels first.
 
 ## Privacy manifest and legal/support pages
-`modules/loanwell-storekit/ios/PrivacyInfo.xcprivacy` declares the module's own `UserDefaults` access with Apple's `CA92.1` required reason. The podspec places it in the `LoanwellStoreKitPrivacy` resource bundle. On macOS after prebuild/pod install:
+`modules/loanwisp-storekit/ios/PrivacyInfo.xcprivacy` declares the module's own `UserDefaults` access with Apple's `CA92.1` required reason. The podspec places it in the `LoanWispStoreKitPrivacy` resource bundle. On macOS after prebuild/pod install:
 1. inspect the Pods project and built `.app` for `PrivacyInfo.xcprivacy`;
 2. use Xcode's privacy report/archive validation to ensure the manifest is discovered and merged;
 3. reconcile it with every dependency privacy manifest and the final App Privacy answers.

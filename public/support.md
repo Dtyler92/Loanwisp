@@ -1,4 +1,4 @@
-# Loanwell development support
+# LoanWisp development support
 
 For development and testing, report issues through the repository's existing project channel and include the app version, platform, and a description that does not contain private financial information.
 

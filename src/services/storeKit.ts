@@ -42,9 +42,9 @@ type NativeStoreKitModule = {
 };
 
 export const PRO_PRODUCT_ID =
-  process.env.EXPO_PUBLIC_PRO_PRODUCT_ID || "com.example.loanwell.pro.lifetime";
+  process.env.EXPO_PUBLIC_PRO_PRODUCT_ID || "com.example.loanwisp.pro.lifetime";
 const nativeModule =
-  requireOptionalNativeModule<NativeStoreKitModule>("LoanwellStoreKit");
+  requireOptionalNativeModule<NativeStoreKitModule>("LoanWispStoreKit");
 const devProEnabled =
   __DEV__ && process.env.EXPO_PUBLIC_ENABLE_DEV_PRO === "true";
 let developmentPro = false;

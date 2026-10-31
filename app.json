@@ -1,18 +1,18 @@
 {
   "expo": {
-    "name": "Loanwell",
-    "slug": "loanwell",
-    "scheme": "loanwell",
+    "name": "LoanWisp",
+    "slug": "loanwisp",
+    "scheme": "loanwisp",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.example.loanwell",
+      "bundleIdentifier": "com.example.loanwisp",
       "deploymentTarget": "15.1",
       "infoPlist": {
-        "CFBundleDisplayName": "Loanwell",
+        "CFBundleDisplayName": "LoanWisp",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -27,7 +27,7 @@
     },
     "web": {
       "favicon": "./assets/favicon.png",
-      "name": "Loanwell"
+      "name": "LoanWisp"
     },
     "plugins": [
       "expo-sharing",

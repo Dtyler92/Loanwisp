@@ -8,7 +8,7 @@
     "expo-print": "~58.0.8",
     "expo-sharing": "~58.0.21",
     "expo-status-bar": "~58.0.4",
-    "loanwell-storekit": "file:modules/loanwell-storekit",
+    "loanwisp-storekit": "file:modules/loanwisp-storekit",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.1",
