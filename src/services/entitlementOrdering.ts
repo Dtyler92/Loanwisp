@@ -9,6 +9,17 @@ export type OrderedEntitlement = {
   revision?: number | null;
 };
 
+export function hasEffectiveAccess(
+  entitlement: OrderedEntitlement,
+  now = Date.now(),
+): boolean {
+  return (
+    entitlement.isPro &&
+    Boolean(entitlement.effectiveExpirationTimestampMs) &&
+    entitlement.effectiveExpirationTimestampMs! > now
+  );
+}
+
 const transientStates = new Set(["loading", "pending", "cancelled"]);
 const denialPriority: Record<string, number> = {
   revoked: 6,
@@ -37,6 +48,9 @@ export function selectNewerEntitlement<T extends OrderedEntitlement>(
   const candidateSigned = candidate.signedDateTimestampMs || 0;
   if (transientStates.has(candidate.state) && currentSigned) return current;
 
+  const signedComparison = compareNumber(candidateSigned, currentSigned);
+  if (signedComparison) return signedComparison > 0 ? candidate : current;
+
   if (
     current.sourceSessionId &&
     current.sourceSessionId === candidate.sourceSessionId &&
@@ -46,9 +60,6 @@ export function selectNewerEntitlement<T extends OrderedEntitlement>(
   ) {
     return candidate.revision > current.revision ? candidate : current;
   }
-
-  const signedComparison = compareNumber(candidateSigned, currentSigned);
-  if (signedComparison) return signedComparison > 0 ? candidate : current;
 
   const candidateDenial = candidate.isPro ? 0 : denialPriority[candidate.state] || 0;
   const currentDenial = current.isPro ? 0 : denialPriority[current.state] || 0;

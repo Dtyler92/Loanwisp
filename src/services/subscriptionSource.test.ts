@@ -113,5 +113,11 @@ describe("annual Pro subscription source", () => {
   it("shows explicit feedback when restore finds no active subscription", () => {
     const app = read("App.tsx");
     expect(app).toContain("No active subscription found");
+    expect(app).toContain("Could not restore purchases");
+  });
+
+  it("keeps Expo protocol conformance nonisolated under actor isolation", () => {
+    const swift = read("modules/loanwisp-storekit/ios/LoanWispStoreKitModule.swift");
+    expect(swift).toContain("nonisolated public func definition()");
   });
 });

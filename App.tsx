@@ -32,7 +32,10 @@ import {
   yearlySchedule,
 } from "./src/engine/loan";
 import { Entitlement, storeKit } from "./src/services/storeKit";
-import { selectNewerEntitlement } from "./src/services/entitlementOrdering";
+import {
+  hasEffectiveAccess,
+  selectNewerEntitlement,
+} from "./src/services/entitlementOrdering";
 import {
   loadDraft,
   loadScenarios,
@@ -1128,6 +1131,9 @@ export default function App() {
   });
   const entitlementRef = useRef(entitlement);
   const [storeBusy, setStoreBusy] = useState(false);
+  const [, setBoundaryRevision] = useState(0);
+  const hasProAccess =
+    storeKit.isDevelopmentSimulation || hasEffectiveAccess(entitlement);
   const [privacyState, setPrivacyState] = useState<PrivacyOptionsState>(
     privacyOptions.getState(),
   );
@@ -1173,7 +1179,10 @@ export default function App() {
     const appStateSubscription = AppState.addEventListener(
       "change",
       (state) => {
-        if (state === "active") void refreshEntitlement();
+        if (state === "active")
+          void refreshEntitlement().finally(() =>
+            setBoundaryRevision((value) => value + 1),
+          );
       },
     );
     const removePrivacyListener = privacyOptions.subscribe(setPrivacyState);
@@ -1196,7 +1205,9 @@ export default function App() {
       if (currentVersion !== version) return;
       const remaining = boundary - Date.now();
       if (remaining <= 0) {
-        void refreshEntitlement();
+        void refreshEntitlement().finally(() =>
+          setBoundaryRevision((value) => value + 1),
+        );
         return;
       }
       timeout = setTimeout(
@@ -1238,7 +1249,7 @@ export default function App() {
       loaded?.kind === kind && scenarios.some((item) => item.id === loaded.id)
         ? loaded
         : null;
-    if (!existing && !entitlement.isPro && scenarios.length >= 3) {
+    if (!existing && !hasProAccess && scenarios.length >= 3) {
       setPaywall(true);
       return;
     }
@@ -1260,7 +1271,7 @@ export default function App() {
       scenarios.some((item) => item.id === loaded.id)
         ? loaded
         : null;
-    if (!existing && !entitlement.isPro && scenarios.length >= 3) {
+    if (!existing && !hasProAccess && scenarios.length >= 3) {
       setSaveRequest(null);
       setPaywall(true);
       return;
@@ -1290,7 +1301,7 @@ export default function App() {
     setResetToken((value) => value + 1);
   };
   const duplicate = async (item: Scenario) => {
-    if (!scenariosHydrated || (!entitlement.isPro && scenarios.length >= 3)) {
+    if (!scenariosHydrated || (!hasProAccess && scenarios.length >= 3)) {
       setScenarioSheet(false);
       setPaywall(true);
       return;
@@ -1314,7 +1325,7 @@ export default function App() {
     }
   };
   const exportPdf = async (summary: Summary) => {
-    if (!entitlement.isPro) {
+    if (!hasProAccess) {
       setPaywall(true);
       return;
     }
@@ -1371,7 +1382,8 @@ export default function App() {
     try {
       const next = await storeKit.purchase();
       const applied = applyEntitlement(next);
-      if (applied.isPro) setPaywall(false);
+      if (storeKit.isDevelopmentSimulation || hasEffectiveAccess(applied))
+        setPaywall(false);
     } catch {
       applyEntitlement({
         isPro: false,
@@ -1388,7 +1400,7 @@ export default function App() {
     try {
       const next = await storeKit.restore();
       const applied = applyEntitlement(next);
-      if (!applied.isPro) {
+      if (!(storeKit.isDevelopmentSimulation || hasEffectiveAccess(applied))) {
         Alert.alert(
           "No active subscription found",
           "No active LoanWisp Pro subscription is available to restore for this Apple ID.",
@@ -1401,6 +1413,10 @@ export default function App() {
         displayPrice: entitlementRef.current.displayPrice,
         productId: storeKit.productId,
       });
+      Alert.alert(
+        "Could not restore purchases",
+        "Apple could not complete the restore. Check your connection and try again.",
+      );
     } finally {
       setStoreBusy(false);
     }
@@ -1496,7 +1512,7 @@ export default function App() {
             )}
             <AdBanner
               eligible={
-                entitlement.state !== "loading" && !storeBusy && !entitlement.isPro
+                entitlement.state !== "loading" && !storeBusy && !hasProAccess
               }
             />
           </ScrollView>
@@ -1596,7 +1612,7 @@ export default function App() {
             <Setting
               t={t}
               label={
-                entitlement.isPro
+                hasProAccess
                   ? "LoanWisp Pro · Active"
                   : `Upgrade to Pro · ${entitlement.displayPrice ? `${entitlement.displayPrice} / year` : storeKit.available ? "Loading…" : "Unavailable"}`
               }
@@ -1763,7 +1779,7 @@ export default function App() {
         >
           <Sheet
             t={t}
-            title={`Scenarios · ${scenarios.length}${entitlement.isPro ? "" : "/3"}`}
+            title={`Scenarios · ${scenarios.length}${hasProAccess ? "" : "/3"}`}
             close={() => setScenarioSheet(false)}
           >
             {!scenarios.length && (
@@ -1834,7 +1850,7 @@ export default function App() {
               onPress={() =>
                 selected.length < 2
                   ? Alert.alert("Select 2 or 3 plans.")
-                  : entitlement.isPro
+                  : hasProAccess
                     ? setCompare(true)
                     : setPaywall(true)
               }

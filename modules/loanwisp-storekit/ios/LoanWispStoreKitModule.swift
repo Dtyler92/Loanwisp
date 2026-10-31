@@ -13,21 +13,27 @@ public final class LoanWispStoreKitModule: Module {
     let state: String
   }
 
-  private let proProductId = "com.dtyler.loanwisp.pro.annual"
-  private let cacheKey = "loanwisp.pro.verifiedEffectiveExpiration"
-  private let sourceSessionId = UUID().uuidString
+  nonisolated private let proProductId = "com.dtyler.loanwisp.pro.annual"
+  nonisolated private let cacheKey = "loanwisp.pro.verifiedEffectiveExpiration"
+  nonisolated private let sourceSessionId = UUID().uuidString
   private var updatesTask: Task<Void, Never>?
   private var revision = 0
 
-  public func definition() -> ModuleDefinition {
+  nonisolated public func definition() -> ModuleDefinition {
     Name("LoanWispStoreKit")
     Events("onEntitlementChanged")
 
     OnCreate {
-      self.updatesTask = self.observeTransactions()
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.updatesTask = self.observeTransactions()
+      }
     }
     OnDestroy {
-      self.updatesTask?.cancel()
+      Task { @MainActor [weak self] in
+        self?.updatesTask?.cancel()
+        self?.updatesTask = nil
+      }
     }
 
     AsyncFunction("getEntitlement") { (productId: String) async -> [String: Any?] in
@@ -36,14 +42,14 @@ public final class LoanWispStoreKitModule: Module {
 
     AsyncFunction("purchase") { (productId: String) async throws -> [String: Any?] in
       guard productId == self.proProductId else {
-        return self.payload(false, "error", nil, productId, "Unexpected product identifier", nil, nil, nil, self.nextRevision())
+        return self.payload(false, "error", nil, productId, "Unexpected product identifier", nil, nil, nil, await self.nextRevision())
       }
       guard let product = try await self.product(productId) else {
-        return self.payload(false, "error", nil, productId, "Product unavailable", nil, nil, nil, self.nextRevision())
+        return self.payload(false, "error", nil, productId, "Product unavailable", nil, nil, nil, await self.nextRevision())
       }
       guard self.isAnnualSubscription(product) else {
-        self.clearCachedEntitlement()
-        return self.payload(false, "wrongProductType", product.displayPrice, productId, "Expected a one-year auto-renewable subscription", nil, nil, nil, self.nextRevision())
+        await self.clearCachedEntitlement()
+        return self.payload(false, "wrongProductType", product.displayPrice, productId, "Expected a one-year auto-renewable subscription", nil, nil, nil, await self.nextRevision())
       }
 
       switch try await product.purchase() {
@@ -53,20 +59,20 @@ public final class LoanWispStoreKitModule: Module {
           await transaction.finish()
           return await self.refresh(productId: productId, loadedProduct: product).payload
         case .unverified(let transaction, let error):
-          return self.payload(false, "unverified", product.displayPrice, productId, error.localizedDescription, transaction.expirationDate, transaction.signedDate, String(transaction.id), self.nextRevision())
+          return self.payload(false, "unverified", product.displayPrice, productId, error.localizedDescription, transaction.expirationDate, transaction.signedDate, String(transaction.id), await self.nextRevision())
         }
       case .pending:
-        return self.payload(false, "pending", product.displayPrice, productId, nil, nil, nil, nil, self.nextRevision())
+        return self.payload(false, "pending", product.displayPrice, productId, nil, nil, nil, nil, await self.nextRevision())
       case .userCancelled:
-        return self.payload(false, "cancelled", product.displayPrice, productId, nil, nil, nil, nil, self.nextRevision())
+        return self.payload(false, "cancelled", product.displayPrice, productId, nil, nil, nil, nil, await self.nextRevision())
       @unknown default:
-        return self.payload(false, "error", product.displayPrice, productId, "Unknown purchase state", nil, nil, nil, self.nextRevision())
+        return self.payload(false, "error", product.displayPrice, productId, "Unknown purchase state", nil, nil, nil, await self.nextRevision())
       }
     }
 
     AsyncFunction("restore") { (productId: String) async throws -> [String: Any?] in
       guard productId == self.proProductId else {
-        return self.payload(false, "error", nil, productId, "Unexpected product identifier", nil, nil, nil, self.nextRevision())
+        return self.payload(false, "error", nil, productId, "Unexpected product identifier", nil, nil, nil, await self.nextRevision())
       }
       try await AppStore.sync()
       return await self.refresh(productId: productId).payload
@@ -78,11 +84,11 @@ public final class LoanWispStoreKitModule: Module {
     return revision
   }
 
-  private func product(_ id: String) async throws -> Product? {
+  nonisolated private func product(_ id: String) async throws -> Product? {
     try await Product.products(for: [id]).first
   }
 
-  private func isAnnualSubscription(_ product: Product) -> Bool {
+  nonisolated private func isAnnualSubscription(_ product: Product) -> Bool {
     product.type == .autoRenewable &&
       product.subscription?.subscriptionPeriod.unit == .year &&
       product.subscription?.subscriptionPeriod.value == 1
@@ -309,7 +315,7 @@ public final class LoanWispStoreKitModule: Module {
     return rightBoundary >= leftBoundary ? right : left
   }
 
-  private func payload(
+  nonisolated private func payload(
     _ isPro: Bool,
     _ state: String,
     _ price: String?,
