@@ -9,7 +9,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.example.loanwisp",
+      "bundleIdentifier": "com.dtyler.loanwisp",
       "deploymentTarget": "15.1",
       "infoPlist": {
         "CFBundleDisplayName": "LoanWisp",

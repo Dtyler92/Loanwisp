@@ -3,8 +3,8 @@
 This checkout is development-safe. Native purchases fail closed when StoreKit is absent, development ads use Google's samples/TestIds, and release configuration rejects missing, sample, or placeholder AdMob identifiers. No live identifiers are committed.
 
 ## StoreKit / iOS
-1. Replace `com.example.loanwisp` with the stable bundle identifier.
-2. Create one App Store Connect non-consumable and set `EXPO_PUBLIC_PRO_PRODUCT_ID`. Keep rendering StoreKit's localized `displayPrice`.
+1. The owner-approved stable bundle identifier is `com.dtyler.loanwisp`.
+2. Create one App Store Connect non-consumable with product ID `com.dtyler.loanwisp.pro.lifetime`. Keep rendering StoreKit's localized `displayPrice`.
 3. `modules/loanwisp-storekit` is an npm-wired local Expo module. Its typed event bridge reports `onEntitlementChanged`; the app filters by product ID, removes the listener on cleanup, and refreshes entitlement whenever the app returns to the foreground.
 4. The non-native adapter never grants Pro. A simulated entitlement exists only when both React Native `__DEV__` and `EXPO_PUBLIC_ENABLE_DEV_PRO=true` are present. Never set that flag in a release environment.
 5. Device-test success, cancellation, pending/Ask to Buy, restore, refund/revocation, reinstall, offline cache, foreground reconciliation, and transaction updates.
@@ -24,7 +24,7 @@ EXPO_PUBLIC_ADMOB_ANDROID_APP_ID=ca-app-pub-<publisher>~<app>
 EXPO_PUBLIC_ADMOB_IOS_APP_ID=ca-app-pub-<publisher>~<app>
 EXPO_PUBLIC_ADMOB_ANDROID_BANNER_ID=ca-app-pub-<publisher>/<unit>
 EXPO_PUBLIC_ADMOB_IOS_BANNER_ID=ca-app-pub-<publisher>/<unit>
-EXPO_PUBLIC_PRO_PRODUCT_ID=com.yourcompany.loanwisp.pro.lifetime
+EXPO_PUBLIC_PRO_PRODUCT_ID=com.dtyler.loanwisp.pro.lifetime
 EXPO_PUBLIC_PRIVACY_URL=https://your-domain.example/privacy
 EXPO_PUBLIC_SUPPORT_URL=https://your-domain.example/support
 ```
