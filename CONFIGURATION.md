@@ -1,44 +1,60 @@
 # Production configuration
 
-This checkout is development-safe: placeholder bundle/product identifiers, a non-native StoreKit fallback, Google sample app IDs, and Google test ad unit IDs only. Do not submit it unchanged.
+This checkout is development-safe. Native purchases fail closed when StoreKit is absent, development ads use Google's samples/TestIds, and release configuration rejects missing, sample, or placeholder AdMob identifiers. No live identifiers are committed.
 
 ## StoreKit / iOS
 1. Replace `com.example.loanwell` with the stable bundle identifier.
-2. Create one App Store Connect non-consumable and set `EXPO_PUBLIC_PRO_PRODUCT_ID`. Keep rendering StoreKit `displayPrice`.
-3. `modules/loanwell-storekit` is an npm-wired local Expo module with `package.json`, JS export, Expo module config, podspec, and Swift source. Autolinking discovery can be checked on Linux, but compile it in an iOS development build with EAS or macOS/Xcode/CocoaPods.
-4. Device-test success, cancellation, pending/Ask to Buy, restore, refund/revocation, reinstall, offline cache, and later reconciliation. The web/Android fallback charges nothing and is not production entitlement logic.
-5. Verify the final PrivacyInfo manifest, App Privacy answers, public support/privacy URLs, product localization, screenshots, and review notes.
+2. Create one App Store Connect non-consumable and set `EXPO_PUBLIC_PRO_PRODUCT_ID`. Keep rendering StoreKit's localized `displayPrice`.
+3. `modules/loanwell-storekit` is an npm-wired local Expo module. Its typed event bridge reports `onEntitlementChanged`; the app filters by product ID, removes the listener on cleanup, and refreshes entitlement whenever the app returns to the foreground.
+4. The non-native adapter never grants Pro. A simulated entitlement exists only when both React Native `__DEV__` and `EXPO_PUBLIC_ENABLE_DEV_PRO=true` are present. Never set that flag in a release environment.
+5. Device-test success, cancellation, pending/Ask to Buy, restore, refund/revocation, reinstall, offline cache, foreground reconciliation, and transaction updates.
 
-## AdMob and consent
-`react-native-google-mobile-ads` is installed and configured with Google's sample app IDs and delayed measurement initialization. `AdBanner.native.tsx`:
-- receives only `eligible`; no financial input can enter the boundary;
-- calls Google UMP `gatherConsent` before Mobile Ads initialization;
-- makes no request unless consent says ads may be requested;
-- uses `TestIds.ADAPTIVE_BANNER` only and requests non-personalized ads;
-- is not mounted for Pro or while entitlement is loading.
+## AdMob build profiles and consent
+`app.config.js` and `eas.json` provide separate development and production paths:
+- development/preview use Google's documented sample app IDs and `TestIds.ADAPTIVE_BANNER`;
+- production obtains app IDs and banner unit IDs from its environment;
+- evaluating public config with `EAS_BUILD_PROFILE=production` or `EXPO_PUBLIC_BUILD_PROFILE=production` rejects missing values and common sample/placeholders before build;
+- UMP completes before Mobile Ads initialization, and ads are not requested for Pro users or while entitlement is loading;
+- Settings conditionally shows **Privacy choices** when UMP reports that privacy options are required.
 
-`AdBanner.web.tsx` never imports/initializes the native SDK, so static web export remains functional.
-
-Before production:
-1. Create platform AdMob apps/units and use environment-separated production identifiers only in release builds; retain test IDs in development.
-2. Configure the Google UMP message in AdMob for every served region and add an in-app privacy-options entry when required by the final UMP status.
-3. Build and test on physical iOS/Android devices. Confirm consent form presentation, cold-start entitlement ordering, zero requests for cached Pro, adaptive sizing, network behavior, and SDK privacy manifests. These native/device flows cannot be verified on Linux and still require Xcode or EAS.
-4. Do not add ATT unless the final setup actually performs cross-app tracking; if that changes, update permission copy, consent UX, policy, and store privacy labels first.
-
-## Environment
+Required production environment values (use EAS's `production` environment or equivalent CI secrets; do not put live IDs in source):
 ```bash
+EXPO_PUBLIC_BUILD_PROFILE=production
+EXPO_PUBLIC_ADMOB_ANDROID_APP_ID=ca-app-pub-<publisher>~<app>
+EXPO_PUBLIC_ADMOB_IOS_APP_ID=ca-app-pub-<publisher>~<app>
+EXPO_PUBLIC_ADMOB_ANDROID_BANNER_ID=ca-app-pub-<publisher>/<unit>
+EXPO_PUBLIC_ADMOB_IOS_BANNER_ID=ca-app-pub-<publisher>/<unit>
 EXPO_PUBLIC_PRO_PRODUCT_ID=com.yourcompany.loanwell.pro.lifetime
+EXPO_PUBLIC_PRIVACY_URL=https://your-domain.example/privacy
+EXPO_PUBLIC_SUPPORT_URL=https://your-domain.example/support
 ```
-Do not commit credentials. App/product/ad unit IDs are identifiers, but production and development configuration must remain separate.
 
-## Native verification commands
+`npm run validate:release` is expected to fail in this checkout because live IDs are intentionally absent. In release CI, run it with all four AdMob values supplied and require success.
+
+Configure the Google UMP message in AdMob for every served region. Do not add ATT unless the final setup actually performs cross-app tracking; if that changes, update permission copy, consent UX, policy, and store privacy labels first.
+
+## Privacy manifest and legal/support pages
+`modules/loanwell-storekit/ios/PrivacyInfo.xcprivacy` declares the module's own `UserDefaults` access with Apple's `CA92.1` required reason. The podspec places it in the `LoanwellStoreKitPrivacy` resource bundle. On macOS after prebuild/pod install:
+1. inspect the Pods project and built `.app` for `PrivacyInfo.xcprivacy`;
+2. use Xcode's privacy report/archive validation to ensure the manifest is discovered and merged;
+3. reconcile it with every dependency privacy manifest and the final App Privacy answers.
+
+`public/privacy.md` and `public/support.md` accurately describe this development checkout but are not final legal/support destinations. Supply the final public HTTPS URLs, publisher/contact details, and monitored support email or portal before release.
+
+## Verification commands
 ```bash
+npm test
+npm run typecheck
+npm run lint
+npx expo-doctor
+npm run build:web
 npx expo config --type public --json
 npx expo-modules-autolinking search --platform ios
 npx expo-modules-autolinking search --platform android
-npx expo prebuild --clean   # run only in a disposable/clean branch or CI
+git diff --check
 ```
-The first three are safe Linux discovery checks. Prebuild changes the repository and native compilation still needs the platform toolchain.
+
+Linux can verify JavaScript, static web export, public Expo configuration, and autolinking discovery. It cannot compile Swift, run CocoaPods/Xcode archive privacy validation, exercise StoreKit/UMP/AdMob on a physical device, or verify App Store behavior. Complete those Xcode/device checks before release.
 
 ## Costs
 App logic, local storage, PDF generation, and static legal/support hosting need no runtime backend. Apple Developer membership and provider/store revenue terms still apply. There is no database, account system, analytics, or subscription SaaS in this version.
