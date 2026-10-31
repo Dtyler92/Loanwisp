@@ -12,17 +12,23 @@ export type PurchaseState =
   | "cancelled"
   | "error"
   | "revoked"
+  | "expired"
+  | "wrongProductType"
   | "unavailable";
 export type Entitlement = {
   isPro: boolean;
   state: PurchaseState;
   displayPrice: string | null;
   productId: string;
+  productType?: "autoRenewable";
+  expirationDate?: string | null;
+  expirationTimestampMs?: number | null;
   message?: string;
 };
 export type StoreKitAdapter = {
   readonly productId: string;
   readonly available: boolean;
+  readonly isDevelopmentSimulation: boolean;
   getEntitlement(): Promise<Entitlement>;
   purchase(): Promise<Entitlement>;
   restore(): Promise<Entitlement>;
@@ -41,8 +47,7 @@ type NativeStoreKitModule = {
   ): EventSubscription;
 };
 
-export const PRO_PRODUCT_ID =
-  process.env.EXPO_PUBLIC_PRO_PRODUCT_ID || "com.dtyler.loanwisp.pro.lifetime";
+export const PRO_PRODUCT_ID = "com.dtyler.loanwisp.pro.annual";
 const nativeModule =
   requireOptionalNativeModule<NativeStoreKitModule>("LoanWispStoreKit");
 const devProEnabled =
@@ -57,9 +62,35 @@ const unavailable = (message: string): Entitlement => ({
   message,
 });
 
+let rememberedDisplayPrice: string | null = null;
+const normalizeNativeEntitlement = (entitlement: Entitlement): Entitlement => {
+  if (entitlement.displayPrice) rememberedDisplayPrice = entitlement.displayPrice;
+  const normalized = {
+    ...entitlement,
+    displayPrice: entitlement.displayPrice || rememberedDisplayPrice,
+  };
+  if (!normalized.isPro) return normalized;
+  if (
+    normalized.productType !== "autoRenewable" ||
+    !normalized.expirationTimestampMs
+  ) {
+    return {
+      ...normalized,
+      isPro: false,
+      state: "error",
+      message: "Verified subscription expiration is unavailable.",
+    };
+  }
+  if (normalized.expirationTimestampMs <= Date.now()) {
+    return { ...normalized, isPro: false, state: "expired" };
+  }
+  return normalized;
+};
+
 const fallback: StoreKitAdapter = {
   productId: PRO_PRODUCT_ID,
   available: devProEnabled,
+  isDevelopmentSimulation: devProEnabled,
   async getEntitlement() {
     if (!devProEnabled)
       return unavailable(
@@ -70,7 +101,7 @@ const fallback: StoreKitAdapter = {
     return {
       isPro: developmentPro,
       state: developmentPro ? "verified" : "idle",
-      displayPrice: "Development unlock",
+      displayPrice: null,
       productId: PRO_PRODUCT_ID,
       message: "Development-only entitlement simulation.",
     };
@@ -82,7 +113,7 @@ const fallback: StoreKitAdapter = {
     return {
       isPro: true,
       state: "verified",
-      displayPrice: "Development unlock",
+      displayPrice: null,
       productId: PRO_PRODUCT_ID,
       message: "Development-only entitlement simulation.",
     };
@@ -100,15 +131,21 @@ export const storeKit: StoreKitAdapter =
     ? {
         productId: PRO_PRODUCT_ID,
         available: true,
-        getEntitlement: () => nativeModule.getEntitlement(PRO_PRODUCT_ID),
-        purchase: () => nativeModule.purchase(PRO_PRODUCT_ID),
-        restore: () => nativeModule.restore(PRO_PRODUCT_ID),
+        isDevelopmentSimulation: false,
+        getEntitlement: async () =>
+          normalizeNativeEntitlement(
+            await nativeModule.getEntitlement(PRO_PRODUCT_ID),
+          ),
+        purchase: async () =>
+          normalizeNativeEntitlement(await nativeModule.purchase(PRO_PRODUCT_ID)),
+        restore: async () =>
+          normalizeNativeEntitlement(await nativeModule.restore(PRO_PRODUCT_ID)),
         onEntitlementChanged: (listener) => {
           const subscription = nativeModule.addListener(
             "onEntitlementChanged",
             (entitlement) => {
               if (entitlement.productId === PRO_PRODUCT_ID)
-                listener(entitlement);
+                listener(normalizeNativeEntitlement(entitlement));
             },
           );
           return () => subscription.remove();

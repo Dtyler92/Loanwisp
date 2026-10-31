@@ -2,9 +2,20 @@ import { EventSubscription, requireNativeModule } from "expo-modules-core";
 
 export type LoanWispStoreKitEntitlement = {
   isPro: boolean;
-  state: "idle" | "verified" | "pending" | "cancelled" | "error" | "revoked";
+  state:
+    | "idle"
+    | "verified"
+    | "pending"
+    | "cancelled"
+    | "error"
+    | "revoked"
+    | "expired"
+    | "wrongProductType";
   displayPrice: string | null;
   productId: string;
+  productType?: "autoRenewable";
+  expirationDate?: string | null;
+  expirationTimestampMs?: number | null;
   message?: string;
 };
 

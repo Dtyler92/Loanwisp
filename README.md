@@ -9,6 +9,7 @@ An iPhone-first, local-only mortgage and installment-loan calculator built with 
 - Progressive advanced inputs, named local scenarios, open/edit/duplicate flows, monthly/yearly amortization, free text sharing, and Pro PDF reports containing the complete monthly schedule.
 - Integer-cent calculation engine, explicit field/date errors, final partial payments, and reduce-motion-aware modal transitions.
 - Native development-build AdMob boundary using Google UMP consent and Google test IDs only. Web does not load the native SDK.
+- LoanWisp Pro is an annual auto-renewable StoreKit 2 subscription (`com.dtyler.loanwisp.pro.annual`) targeting US $2.99/year; purchase UI uses Apple's localized price, and verified access is bounded by subscription expiration.
 
 ## Run
 ```bash

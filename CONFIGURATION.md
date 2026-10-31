@@ -4,10 +4,17 @@ This checkout is development-safe. Native purchases fail closed when StoreKit is
 
 ## StoreKit / iOS
 1. The owner-approved stable bundle identifier is `com.dtyler.loanwisp`.
-2. Create one App Store Connect non-consumable with product ID `com.dtyler.loanwisp.pro.lifetime`. Keep rendering StoreKit's localized `displayPrice`.
-3. `modules/loanwisp-storekit` is an npm-wired local Expo module. Its typed event bridge reports `onEntitlementChanged`; the app filters by product ID, removes the listener on cleanup, and refreshes entitlement whenever the app returns to the foreground.
-4. The non-native adapter never grants Pro. A simulated entitlement exists only when both React Native `__DEV__` and `EXPO_PUBLIC_ENABLE_DEV_PRO=true` are present. Never set that flag in a release environment.
-5. Device-test success, cancellation, pending/Ask to Buy, restore, refund/revocation, reinstall, offline cache, foreground reconciliation, and transaction updates.
+2. Create one App Store Connect **auto-renewable subscription** in an annual subscription group with product ID `com.dtyler.loanwisp.pro.annual`. The commercial target is US **$2.99/year**, but the app must render only StoreKit's localized `displayPrice` followed by `/ year`; the target is never a UI price fallback.
+3. Configure a one-year subscription period, localization, availability, pricing, review screenshot, and required subscription metadata in App Store Connect. Creating those records remains an explicitly approved production action and is not performed by this repository change.
+4. `modules/loanwisp-storekit` is an npm-wired local Expo module. Its typed payload includes expiration metadata. It accepts only verified auto-renewable transactions that are unrevoked and unexpired, caches only the verified expiration timestamp for bounded offline use, observes transaction updates, schedules local expiration, and reconciles on launch, restore, reinstall/current entitlement, and foreground.
+5. The app filters events by product ID and removes its listener on cleanup. A missing bridge, wrong product type, unverifiable transaction, missing expiration, expiration, refund, or revocation fails closed.
+6. The non-native adapter never grants Pro. A simulated entitlement exists only when both React Native `__DEV__` and `EXPO_PUBLIC_ENABLE_DEV_PRO=true` are present. Never set that flag in a release environment.
+7. Device-test new purchase, cancellation, pending/Ask to Buy, renewal, billing retry/grace behavior, expiration, restore, refund/revocation, reinstall, offline-before-expiry, offline-after-expiry, foreground reconciliation, and transaction updates in StoreKit sandbox/TestFlight.
+
+## Subscription links and disclosure
+The purchase sheet states that the subscription auto-renews annually until canceled, charges the Apple ID at confirmation, can be canceled or managed in Apple account settings, and supports restoring purchases. It links to Apple's subscription-management page and the configured Terms of Use without adding a primary tab.
+
+Set `EXPO_PUBLIC_TERMS_URL` to the final public HTTPS Terms URL. `public/terms.md` is a public development draft, not publisher-approved release terms. Keep the final Terms URL functional in the binary and include the required Terms/EULA link in App Store metadata.
 
 ## AdMob build profiles and consent
 `app.config.js` and `eas.json` provide separate development and production paths:
@@ -24,9 +31,10 @@ EXPO_PUBLIC_ADMOB_ANDROID_APP_ID=ca-app-pub-<publisher>~<app>
 EXPO_PUBLIC_ADMOB_IOS_APP_ID=ca-app-pub-<publisher>~<app>
 EXPO_PUBLIC_ADMOB_ANDROID_BANNER_ID=ca-app-pub-<publisher>/<unit>
 EXPO_PUBLIC_ADMOB_IOS_BANNER_ID=ca-app-pub-<publisher>/<unit>
-EXPO_PUBLIC_PRO_PRODUCT_ID=com.dtyler.loanwisp.pro.lifetime
+EXPO_PUBLIC_PRO_PRODUCT_ID=com.dtyler.loanwisp.pro.annual
 EXPO_PUBLIC_PRIVACY_URL=https://your-domain.example/privacy
 EXPO_PUBLIC_SUPPORT_URL=https://your-domain.example/support
+EXPO_PUBLIC_TERMS_URL=https://your-domain.example/terms
 ```
 
 `npm run validate:release` is expected to fail in this checkout because live IDs are intentionally absent. In release CI, run it with all four AdMob values supplied and require success.
@@ -39,7 +47,7 @@ Configure the Google UMP message in AdMob for every served region. Do not add AT
 2. use Xcode's privacy report/archive validation to ensure the manifest is discovered and merged;
 3. reconcile it with every dependency privacy manifest and the final App Privacy answers.
 
-`public/privacy.md` and `public/support.md` accurately describe this development checkout but are not final legal/support destinations. Supply the final public HTTPS URLs, publisher/contact details, and monitored support email or portal before release.
+`public/privacy.md`, `public/support.md`, and `public/terms.md` describe this development checkout but are not final legal/support destinations. Supply final public HTTPS URLs, publisher/contact details, and a monitored support email or portal before release.
 
 ## Verification commands
 ```bash
@@ -54,7 +62,7 @@ npx expo-modules-autolinking search --platform android
 git diff --check
 ```
 
-Linux can verify JavaScript, static web export, public Expo configuration, and autolinking discovery. It cannot compile Swift, run CocoaPods/Xcode archive privacy validation, exercise StoreKit/UMP/AdMob on a physical device, or verify App Store behavior. Complete those Xcode/device checks before release.
+Linux can verify JavaScript, static web export, public Expo configuration, and autolinking discovery. It cannot compile Swift, run CocoaPods/Xcode archive privacy validation, exercise StoreKit subscription lifecycle/UMP/AdMob on a physical device, or verify App Store behavior. Complete those Xcode/device checks before release.
 
 ## Costs
-App logic, local storage, PDF generation, and static legal/support hosting need no runtime backend. Apple Developer membership and provider/store revenue terms still apply. There is no database, account system, analytics, or subscription SaaS in this version.
+App logic, local storage, PDF generation, and static legal/support hosting need no runtime backend. Apple Developer membership and provider/store revenue terms still apply. There is no database, account system, analytics, or separate subscription backend in this version.

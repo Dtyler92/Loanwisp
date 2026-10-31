@@ -1097,7 +1097,9 @@ const purchaseStatus: Partial<Record<Entitlement["state"], string>> = {
   pending: "Purchase pending approval. Pro unlocks after Apple verifies it.",
   cancelled: "Purchase cancelled. Nothing was charged.",
   error: "Apple could not complete that request. Try again or restore.",
-  revoked: "This purchase was refunded or revoked.",
+  revoked: "This subscription was refunded or revoked.",
+  expired: "This subscription has expired. Renew to restore Pro access.",
+  wrongProductType: "The App Store product is not configured as a subscription.",
   unavailable: "Purchases are unavailable in this build.",
 };
 export default function App() {
@@ -1131,9 +1133,18 @@ export default function App() {
   } | null>(null);
   const [scenarioName, setScenarioName] = useState("");
   const [nameError, setNameError] = useState("");
+  const refreshEntitlement = () =>
+    storeKit
+      .getEntitlement()
+      .then((next) => {
+        if (next.productId === storeKit.productId) setEntitlement(next);
+      })
+      .catch(() => {
+        setEntitlement((old) => ({ ...old, isPro: false, state: "error" }));
+      });
   useEffect(() => {
     let active = true;
-    const refreshEntitlement = () =>
+    const refreshWhileActive = () =>
       storeKit
         .getEntitlement()
         .then((next) => {
@@ -1151,14 +1162,14 @@ export default function App() {
       .finally(() => {
         if (active) setScenariosHydrated(true);
       });
-    void refreshEntitlement();
+    void refreshWhileActive();
     const removeEntitlementListener = storeKit.onEntitlementChanged((next) => {
       if (active && next.productId === storeKit.productId) setEntitlement(next);
     });
     const appStateSubscription = AppState.addEventListener(
       "change",
       (state) => {
-        if (state === "active") void refreshEntitlement();
+        if (state === "active") void refreshWhileActive();
       },
     );
     const removePrivacyListener = privacyOptions.subscribe(setPrivacyState);
@@ -1170,6 +1181,27 @@ export default function App() {
       removePrivacyListener();
     };
   }, []);
+  useEffect(() => {
+    if (!entitlement.isPro || !entitlement.expirationTimestampMs) return;
+    let timeout: ReturnType<typeof setTimeout>;
+    const expireWhenDue = () => {
+      const remaining = entitlement.expirationTimestampMs! - Date.now();
+      if (remaining <= 0) {
+        setEntitlement((current) => ({
+          ...current,
+          isPro: false,
+          state: "expired",
+        }));
+        return;
+      }
+      timeout = setTimeout(
+        expireWhenDue,
+        Math.min(remaining + 50, 2_147_483_647),
+      );
+    };
+    expireWhenDue();
+    return () => clearTimeout(timeout);
+  }, [entitlement.isPro, entitlement.expirationTimestampMs]);
   useEffect(() => {
     if (saveRequest)
       AccessibilityInfo.announceForAccessibility("Name this scenario dialog");
@@ -1371,6 +1403,22 @@ export default function App() {
     (Platform.OS === "web"
       ? "/support.md"
       : "https://example.com/loanwisp/support");
+  const termsUrl =
+    process.env.EXPO_PUBLIC_TERMS_URL ||
+    (Platform.OS === "web"
+      ? "/terms.md"
+      : "https://example.com/loanwisp/terms");
+  const manageSubscriptionUrl = "https://apps.apple.com/account/subscriptions";
+  const purchaseReady =
+    storeKit.available &&
+    (storeKit.isDevelopmentSimulation || Boolean(entitlement.displayPrice));
+  const annualPrice = entitlement.displayPrice
+    ? `${entitlement.displayPrice} / year`
+    : storeKit.isDevelopmentSimulation
+      ? "Development-only Pro simulation"
+      : storeKit.available
+        ? "Price unavailable"
+        : "Unavailable";
   return (
     <SafeAreaProvider>
       <SafeAreaView style={[s.safe, { backgroundColor: t.bg }]}>
@@ -1515,7 +1563,7 @@ export default function App() {
               label={
                 entitlement.isPro
                   ? "LoanWisp Pro · Active"
-                  : `Upgrade to Pro · ${entitlement.displayPrice || (storeKit.available ? "Loading…" : "Unavailable")}`
+                  : `Upgrade to Pro · ${entitlement.displayPrice ? `${entitlement.displayPrice} / year` : storeKit.available ? "Loading…" : "Unavailable"}`
               }
               onPress={() => setPaywall(true)}
             />
@@ -1523,6 +1571,13 @@ export default function App() {
               t={t}
               label="Restore purchases"
               onPress={() => void restore()}
+            />
+            <Setting
+              t={t}
+              label="Manage subscription"
+              onPress={() =>
+                void openLink(manageSubscriptionUrl, "subscription settings")
+              }
             />
             <Setting
               t={t}
@@ -1543,6 +1598,11 @@ export default function App() {
               t={t}
               label="Privacy policy"
               onPress={() => void openLink(privacyUrl, "privacy policy")}
+            />
+            <Setting
+              t={t}
+              label="Terms of Use"
+              onPress={() => void openLink(termsUrl, "terms of use")}
             />
             <Setting
               t={t}
@@ -1587,15 +1647,21 @@ export default function App() {
           onRequestClose={() => setPaywall(false)}
         >
           <Sheet t={t} title="LoanWisp Pro" close={() => setPaywall(false)}>
-            <Text style={[s.price, { color: t.accent }]}>
-              {entitlement.displayPrice ||
-                (storeKit.available ? "Localized price" : "Unavailable")}
-            </Text>
+            <Text style={[s.price, { color: t.accent }]}>{annualPrice}</Text>
             {purchaseStatus[entitlement.state] && (
               <Text accessibilityRole="alert" style={{ color: t.danger }}>
                 {purchaseStatus[entitlement.state]}
               </Text>
             )}
+            {storeKit.available &&
+              !storeKit.isDevelopmentSimulation &&
+              !entitlement.displayPrice && (
+                <TextButton
+                  t={t}
+                  label="Retry App Store"
+                  onPress={() => void refreshEntitlement()}
+                />
+              )}
             {[
               "Unlimited saved scenarios",
               "Compare up to 3 plans",
@@ -1606,33 +1672,51 @@ export default function App() {
                 ✓ {value}
               </Text>
             ))}
+            <Text style={[s.disclosure, { color: t.muted }]}>
+              Subscription auto-renews annually until canceled. Payment is charged
+              to your Apple ID at confirmation. Cancel or manage your subscription
+              in Apple account settings. Restore purchases at any time.
+            </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Unlock Pro"
+              accessibilityLabel="Subscribe to Pro annually"
               accessibilityState={{
-                disabled:
-                  entitlement.state === "loading" || !storeKit.available,
+                disabled: entitlement.state === "loading" || !purchaseReady,
               }}
-              disabled={entitlement.state === "loading" || !storeKit.available}
+              disabled={entitlement.state === "loading" || !purchaseReady}
               onPress={() => void purchase()}
               style={[
                 s.buy,
                 { backgroundColor: t.accent },
-                !storeKit.available && s.disabled,
+                !purchaseReady && s.disabled,
               ]}
             >
               <Text style={s.buyText}>
                 {entitlement.state === "loading"
                   ? "Checking…"
-                  : storeKit.available
-                    ? `Unlock Pro · ${entitlement.displayPrice || ""}`
-                    : "Purchases unavailable"}
+                  : storeKit.isDevelopmentSimulation
+                    ? "Enable development Pro"
+                    : purchaseReady
+                      ? `Subscribe · ${entitlement.displayPrice} / year`
+                      : "Purchases unavailable"}
               </Text>
             </Pressable>
             <TextButton
               t={t}
-              label="Restore purchase"
+              label="Restore purchases"
               onPress={() => void restore()}
+            />
+            <TextButton
+              t={t}
+              label="Manage subscription"
+              onPress={() =>
+                void openLink(manageSubscriptionUrl, "subscription settings")
+              }
+            />
+            <TextButton
+              t={t}
+              label="Terms of Use"
+              onPress={() => void openLink(termsUrl, "terms of use")}
             />
           </Sheet>
         </Modal>
@@ -2003,6 +2087,7 @@ const s = StyleSheet.create({
   price: { fontSize: 34, fontWeight: "900" },
   bullet: { fontSize: 15, lineHeight: 26 },
   caption: { fontSize: 12 },
+  disclosure: { fontSize: 12, lineHeight: 18 },
   saved: {
     borderWidth: 1,
     borderRadius: 16,

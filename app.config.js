@@ -2,6 +2,17 @@
 
 const SAMPLE_ANDROID_APP_ID = "ca-app-pub-3940256099942544~3347511713";
 const SAMPLE_IOS_APP_ID = "ca-app-pub-3940256099942544~1458002511";
+const PRO_PRODUCT_ID = "com.dtyler.loanwisp.pro.annual";
+if (
+  process.env.EXPO_PUBLIC_PRO_PRODUCT_ID &&
+  process.env.EXPO_PUBLIC_PRO_PRODUCT_ID !== PRO_PRODUCT_ID
+) {
+  throw new Error(
+    `EXPO_PUBLIC_PRO_PRODUCT_ID must be the canonical ${PRO_PRODUCT_ID}`,
+  );
+}
+const TERMS_URL =
+  process.env.EXPO_PUBLIC_TERMS_URL || "https://example.com/loanwisp/terms";
 const isProduction =
   process.env.EAS_BUILD_PROFILE === "production" ||
   process.env.EXPO_PUBLIC_BUILD_PROFILE === "production";
@@ -47,5 +58,8 @@ module.exports = ({ config }) => ({
     ...config.extra,
     buildProfile: isProduction ? "production" : "development",
     admobConfiguration: isProduction ? "environment" : "google-samples",
+    proProductId: PRO_PRODUCT_ID,
+    subscriptionTarget: "$2.99/year",
+    termsUrl: TERMS_URL,
   },
 });

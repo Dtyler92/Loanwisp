@@ -22,3 +22,6 @@ Inputs have accessibility labels, errors use text plus color, tabs expose select
 
 ## Privacy and ads
 All calculations remain on device. Free stores three scenarios; Pro adds unlimited saves, comparison, full PDF reports, and removes ads. The native ad component accepts only an eligibility boolean—never calculator values. It runs Google UMP before SDK initialization, requests only a Google adaptive test banner with non-personalized-only request options, and renders nothing while entitlement is loading or Pro is active. Web never imports the native SDK.
+
+## Pro subscription
+Pro is an annual auto-renewable subscription targeting US $2.99/year. The purchase sheet gives Apple's localized StoreKit price the strongest emphasis with an explicit `/ year` cadence, includes renewal and cancellation disclosure, Restore Purchases, Manage Subscription, and Terms of Use, and does not add a third primary tab. Free and Pro feature boundaries remain unchanged.
