@@ -19,8 +19,6 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
-import * as Print from "expo-print";
-import * as Sharing from "expo-sharing";
 import {
   buildSchedule,
   calculateMortgage,
@@ -46,6 +44,9 @@ import {
   ScenarioKind,
 } from "./src/services/scenarios";
 import { buildPdfHtml } from "./src/services/pdf";
+import { exportPdfHtml } from "./src/services/pdfExport";
+import { initializePwa } from "./src/services/pwa";
+import { monetizationEnabled } from "./src/services/monetization";
 import AdBanner from "./src/components/AdBanner";
 import {
   privacyOptions,
@@ -1133,7 +1134,9 @@ export default function App() {
   const [storeBusy, setStoreBusy] = useState(false);
   const [, setBoundaryRevision] = useState(0);
   const hasProAccess =
-    storeKit.isDevelopmentSimulation || hasEffectiveAccess(entitlement);
+    !monetizationEnabled ||
+    storeKit.isDevelopmentSimulation ||
+    hasEffectiveAccess(entitlement);
   const [privacyState, setPrivacyState] = useState<PrivacyOptionsState>(
     privacyOptions.getState(),
   );
@@ -1144,6 +1147,7 @@ export default function App() {
   } | null>(null);
   const [scenarioName, setScenarioName] = useState("");
   const [nameError, setNameError] = useState("");
+  useEffect(() => initializePwa(), []);
   const applyEntitlement = useCallback((next: Entitlement) => {
     const selected = selectNewerEntitlement(entitlementRef.current, next);
     entitlementRef.current = selected;
@@ -1172,21 +1176,26 @@ export default function App() {
       .finally(() => {
         if (active) setScenariosHydrated(true);
       });
-    void refreshEntitlement();
-    const removeEntitlementListener = storeKit.onEntitlementChanged((next) => {
-      if (active) applyEntitlement(next);
-    });
+    if (monetizationEnabled) void refreshEntitlement();
+    const removeEntitlementListener = monetizationEnabled
+      ? storeKit.onEntitlementChanged((next) => {
+          if (active) applyEntitlement(next);
+        })
+      : () => undefined;
     const appStateSubscription = AppState.addEventListener(
       "change",
       (state) => {
-        if (state === "active")
+        if (monetizationEnabled && state === "active")
           void refreshEntitlement().finally(() =>
             setBoundaryRevision((value) => value + 1),
           );
       },
     );
-    const removePrivacyListener = privacyOptions.subscribe(setPrivacyState);
-    void privacyOptions.refresh().catch(() => undefined);
+    const removePrivacyListener = monetizationEnabled
+      ? privacyOptions.subscribe(setPrivacyState)
+      : () => undefined;
+    if (monetizationEnabled)
+      void privacyOptions.refresh().catch(() => undefined);
     return () => {
       active = false;
       removeEntitlementListener();
@@ -1331,25 +1340,21 @@ export default function App() {
     }
     const title = loaded?.name || summary.pdfTitle;
     try {
-      const file = await Print.printToFileAsync({
-        html: buildPdfHtml({
+      const result = await exportPdfHtml(
+        buildPdfHtml({
           title,
           subtitle: summary.pdfSubtitle,
           metrics: summary.pdfMetrics,
           schedule: summary.schedule,
         }),
-      });
-      if (!(await Sharing.isAvailableAsync())) {
+        title,
+      );
+      if (!result.shared) {
         Alert.alert(
           "Sharing unavailable",
-          `The PDF was created at ${file.uri}, but sharing is unavailable on this device.`,
+          `The PDF was created${result.uri ? ` at ${result.uri}` : ""}, but sharing is unavailable on this device.`,
         );
-        return;
       }
-      await Sharing.shareAsync(file.uri, {
-        mimeType: "application/pdf",
-        dialogTitle: `Share ${title}`,
-      });
     } catch {
       Alert.alert(
         "Could not export PDF",
@@ -1512,7 +1517,10 @@ export default function App() {
             )}
             <AdBanner
               eligible={
-                entitlement.state !== "loading" && !storeBusy && !hasProAccess
+                monetizationEnabled &&
+                entitlement.state !== "loading" &&
+                !storeBusy &&
+                !hasProAccess
               }
             />
           </ScrollView>
@@ -1609,27 +1617,31 @@ export default function App() {
                 onValueChange={setDark}
               />
             </View>
-            <Setting
-              t={t}
-              label={
-                hasProAccess
-                  ? "LoanWisp Pro · Active"
-                  : `Upgrade to Pro · ${entitlement.displayPrice ? `${entitlement.displayPrice} / year` : storeKit.available ? "Loading…" : "Unavailable"}`
-              }
-              onPress={() => setPaywall(true)}
-            />
-            <Setting
-              t={t}
-              label="Restore purchases"
-              onPress={() => void restore()}
-            />
-            <Setting
-              t={t}
-              label="Manage subscription"
-              onPress={() =>
-                void openLink(manageSubscriptionUrl, "subscription settings")
-              }
-            />
+            {monetizationEnabled && (
+              <>
+                <Setting
+                  t={t}
+                  label={
+                    hasProAccess
+                      ? "LoanWisp Pro · Active"
+                      : `Upgrade to Pro · ${entitlement.displayPrice ? `${entitlement.displayPrice} / year` : storeKit.available ? "Loading…" : "Unavailable"}`
+                  }
+                  onPress={() => setPaywall(true)}
+                />
+                <Setting
+                  t={t}
+                  label="Restore purchases"
+                  onPress={() => void restore()}
+                />
+                <Setting
+                  t={t}
+                  label="Manage subscription"
+                  onPress={() =>
+                    void openLink(manageSubscriptionUrl, "subscription settings")
+                  }
+                />
+              </>
+            )}
             <Setting
               t={t}
               label="Saved scenarios"
@@ -1638,7 +1650,7 @@ export default function App() {
                 setScenarioSheet(true);
               }}
             />
-            {privacyState.required && (
+            {monetizationEnabled && privacyState.required && (
               <Setting
                 t={t}
                 label="Privacy choices"
@@ -1687,13 +1699,13 @@ export default function App() {
               }
             />
             <Text style={[s.caption, { color: t.muted }]}>
-              No account. No cloud. Inputs stay on this device.
+              No LoanWisp account or server. Scenarios stay in local app storage.
             </Text>
           </Sheet>
         </Modal>
         <Modal
           transparent
-          visible={paywall}
+          visible={monetizationEnabled && paywall}
           animationType={reducedMotion ? "none" : "slide"}
           onRequestClose={() => setPaywall(false)}
         >

@@ -1,24 +1,25 @@
 # LoanWisp
 
-An iPhone-first, local-only mortgage and installment-loan calculator built with Expo, React Native, and TypeScript.
+A local-only mortgage and installment-loan calculator for iPhone, Android, and installable web/PWA, built with Expo, React Native, and TypeScript.
 
 ## First-version features
 - Exactly two tabs: Mortgage and Loans.
 - Mortgage presets for 10, 15, 20, and 30 years plus a custom whole-month term.
 - Loan terms editable in months or years; switching units preserves the duration and only exact whole-month results are calculated.
-- Progressive advanced inputs, named local scenarios, open/edit/duplicate flows, monthly/yearly amortization, free text sharing, and Pro PDF reports containing the complete monthly schedule.
+- Progressive advanced inputs, named local scenarios, open/edit/duplicate flows, monthly/yearly amortization, text sharing, and PDF reports containing the complete monthly schedule.
 - Integer-cent calculation engine, explicit field/date errors, final partial payments, and reduce-motion-aware modal transitions.
-- Native development-build AdMob boundary using Google UMP consent and Google test IDs only. Web does not load the native SDK.
-- LoanWisp Pro is an annual auto-renewable StoreKit 2 subscription (`com.dtyler.loanwisp.pro.annual`) targeting US $2.99/year; purchase UI uses Apple's localized price, and verified access is bounded by subscription expiration.
+- Launch monetization is disabled by default: all features are free and no ads are requested. The AdMob/StoreKit architecture remains behind `EXPO_PUBLIC_MONETIZATION_ENABLED=true` for a later owner-approved advertising/Pro phase.
+- The PWA provides an install manifest, offline app-shell caching, and browser print/save-as-PDF. Android uses the stable package `com.dtyler.loanwisp` and the same local feature set.
 
 ## Run
 ```bash
 npm install
 npm start
 npm run web
+npm run android
 ```
 
-Expo Go cannot exercise the custom StoreKit or AdMob native modules; use a development build.
+Expo Go cannot exercise custom StoreKit or AdMob native modules; use a development build when testing future monetization. PWA service workers run only in production exports served over HTTPS or localhost.
 
 ## Verify
 ```bash

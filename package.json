@@ -27,13 +27,13 @@
   },
   "scripts": {
     "start": "expo start",
-    "android": "expo start --android",
+    "android": "expo run:android",
     "ios": "expo start --ios",
     "web": "expo start --web",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",
-    "build:web": "expo export --platform web",
+    "build:web": "EXPO_PUBLIC_BUILD_PROFILE=production expo export --platform web",
     "validate:release": "EXPO_PUBLIC_BUILD_PROFILE=production expo config --type public --json"
   },
   "private": true

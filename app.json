@@ -17,6 +17,10 @@
       }
     },
     "android": {
+      "package": "com.dtyler.loanwisp",
+      "versionCode": 1,
+      "allowBackup": false,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#F5F0E7",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -26,6 +30,8 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
+      "bundler": "metro",
+      "output": "single",
       "favicon": "./assets/favicon.png",
       "name": "LoanWisp"
     },

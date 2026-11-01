@@ -1,6 +1,11 @@
 # Production configuration
 
-This checkout is development-safe. Native purchases fail closed when StoreKit is absent, development ads use Google's samples/TestIds, and release configuration rejects missing, sample, or placeholder AdMob identifiers. No live identifiers are committed.
+This checkout is development-safe. Launch monetization defaults off, all features remain free, and no ads are requested. StoreKit/AdMob remain implemented behind an explicit future build-time opt-in. No live identifiers are committed.
+
+## Free launch phase, PWA, and Android
+- Leave `EXPO_PUBLIC_MONETIZATION_ENABLED` unset or set to `false` for launch. The app unlocks all local features, hides purchase/restore/manage UI, skips StoreKit reconciliation, and never makes an ad request.
+- The production web export includes `manifest.webmanifest`, 192/512 icons, and a same-origin service worker. Serve it over HTTPS (localhost is allowed for development) for installation and offline app-shell behavior.
+- Android package identity is `com.dtyler.loanwisp`. Version code starts at 1 and must increase for every uploaded Play artifact. Android and PWA are free during launch; future Android paid digital features require a compliant Google Play Billing implementation before monetization is enabled there.
 
 ## StoreKit / iOS
 1. The owner-approved stable bundle identifier is `com.dtyler.loanwisp`.
@@ -17,16 +22,18 @@ The purchase sheet states that the subscription auto-renews annually until cance
 Set `EXPO_PUBLIC_PRIVACY_URL`, `EXPO_PUBLIC_TERMS_URL`, and `EXPO_PUBLIC_SUPPORT_URL` to final public HTTPS destinations. Production config evaluation rejects missing, non-HTTPS, and common placeholder values. The pages under `public/` are development drafts, not publisher-approved release destinations. Keep the final links functional in the binary and include required legal/support links in App Store metadata.
 
 ## AdMob build profiles and consent
-`app.config.js` and `eas.json` provide separate development and production paths:
+When `EXPO_PUBLIC_MONETIZATION_ENABLED=true`, `app.config.js` and `eas.json` provide separate development and production ad paths:
 - development/preview use Google's documented sample app IDs and `TestIds.ADAPTIVE_BANNER`;
 - production obtains app IDs and banner unit IDs from its environment;
-- evaluating public config with `EAS_BUILD_PROFILE=production` or `EXPO_PUBLIC_BUILD_PROFILE=production` rejects missing values and common sample/placeholders before build;
+- evaluating public config with monetization enabled and `EAS_BUILD_PROFILE=production` or `EXPO_PUBLIC_BUILD_PROFILE=production` rejects missing values and common sample/placeholders before build;
 - UMP completes before Mobile Ads initialization, and ads are not requested for Pro users or while entitlement is loading;
 - Settings conditionally shows **Privacy choices** when UMP reports that privacy options are required.
 
-Required production environment values (use EAS's `production` environment or equivalent CI secrets; do not put live IDs in source):
+Required production legal values, plus monetization values only after its future activation (use EAS's `production` environment or equivalent CI secrets; do not put live IDs in source):
 ```bash
 EXPO_PUBLIC_BUILD_PROFILE=production
+# Future monetized builds only:
+EXPO_PUBLIC_MONETIZATION_ENABLED=true
 EXPO_PUBLIC_ADMOB_ANDROID_APP_ID=ca-app-pub-<publisher>~<app>
 EXPO_PUBLIC_ADMOB_IOS_APP_ID=ca-app-pub-<publisher>~<app>
 EXPO_PUBLIC_ADMOB_ANDROID_BANNER_ID=ca-app-pub-<publisher>/<unit>
@@ -37,7 +44,7 @@ EXPO_PUBLIC_SUPPORT_URL=https://your-domain.example/support
 EXPO_PUBLIC_TERMS_URL=https://your-domain.example/terms
 ```
 
-`npm run validate:release` is expected to fail in this checkout because live IDs and final legal URLs are intentionally absent. In release CI, run it with all four AdMob values and all three final legal/support URLs supplied and require success.
+`npm run validate:release` is expected to fail in this checkout because final legal URLs are intentionally absent. Free launch builds require the three final legal/support URLs. Future monetized builds additionally require the opt-in flag and all four AdMob values.
 
 Configure the Google UMP message in AdMob for every served region. Do not add ATT unless the final setup actually performs cross-app tracking; if that changes, update permission copy, consent UX, policy, and store privacy labels first.
 

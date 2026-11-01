@@ -20,6 +20,8 @@ const SUPPORT_URL =
 const isProduction =
   process.env.EAS_BUILD_PROFILE === "production" ||
   process.env.EXPO_PUBLIC_BUILD_PROFILE === "production";
+const monetizationEnabled =
+  process.env.EXPO_PUBLIC_MONETIZATION_ENABLED === "true";
 const requiredProductionIds = {
   EXPO_PUBLIC_ADMOB_ANDROID_APP_ID:
     process.env.EXPO_PUBLIC_ADMOB_ANDROID_APP_ID,
@@ -44,7 +46,7 @@ const isInvalidLegalUrl = (value) => {
     return true;
   }
 };
-if (isProduction) {
+if (isProduction && monetizationEnabled) {
   const invalid = Object.entries(requiredProductionIds)
     .filter(([, value]) => isPlaceholder(value))
     .map(([key]) => key);
@@ -52,6 +54,8 @@ if (isProduction) {
     throw new Error(
       `Production AdMob configuration is missing or contains test/placeholders: ${invalid.join(", ")}`,
     );
+}
+if (isProduction) {
   const invalidLegalUrls = Object.entries(requiredProductionLegalUrls)
     .filter(([, value]) => isInvalidLegalUrl(value))
     .map(([key]) => key);
@@ -68,10 +72,10 @@ module.exports = ({ config }) => ({
     [
       "react-native-google-mobile-ads",
       {
-        androidAppId: isProduction
+        androidAppId: isProduction && monetizationEnabled
           ? requiredProductionIds.EXPO_PUBLIC_ADMOB_ANDROID_APP_ID
           : SAMPLE_ANDROID_APP_ID,
-        iosAppId: isProduction
+        iosAppId: isProduction && monetizationEnabled
           ? requiredProductionIds.EXPO_PUBLIC_ADMOB_IOS_APP_ID
           : SAMPLE_IOS_APP_ID,
         delayAppMeasurementInit: true,
@@ -81,7 +85,12 @@ module.exports = ({ config }) => ({
   extra: {
     ...config.extra,
     buildProfile: isProduction ? "production" : "development",
-    admobConfiguration: isProduction ? "environment" : "google-samples",
+    admobConfiguration: monetizationEnabled
+      ? isProduction
+        ? "environment"
+        : "google-samples"
+      : "disabled",
+    monetizationEnabled,
     proProductId: PRO_PRODUCT_ID,
     subscriptionTarget: "$2.99/year",
     termsUrl: TERMS_URL,
