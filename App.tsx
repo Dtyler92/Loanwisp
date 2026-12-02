@@ -29,6 +29,11 @@ import {
   TermUnit,
   yearlySchedule,
 } from "./src/engine/loan";
+import {
+  calculateInvestment,
+  investmentChartBarHeight,
+  investmentChartScaleMax,
+} from "./src/engine/investment";
 import { Entitlement, storeKit } from "./src/services/storeKit";
 import {
   hasEffectiveAccess,
@@ -40,9 +45,16 @@ import {
   resetLocalData,
   saveDraft,
   saveScenarios,
+  DraftKind,
   Scenario,
   ScenarioKind,
 } from "./src/services/scenarios";
+import {
+  HomeTab,
+  loadHomeTab,
+  resetPreferences,
+  saveHomeTab,
+} from "./src/services/preferences";
 import { buildPdfHtml } from "./src/services/pdf";
 import { exportPdfHtml } from "./src/services/pdfExport";
 import { initializePwa } from "./src/services/pwa";
@@ -53,7 +65,8 @@ import {
   PrivacyOptionsState,
 } from "./src/services/privacyOptions";
 
-type Tab = "mortgage" | "loan";
+type Tab = "loan" | "mortgage" | "investment";
+const primaryTabs: Tab[] = ["loan", "mortgage", "investment"];
 type MortgageValues = {
   price: string;
   down: string;
@@ -77,7 +90,13 @@ type LoanValues = {
   extra: string;
   date: string;
 };
-type CalculatorValues = MortgageValues | LoanValues;
+type InvestmentValues = {
+  initial: string;
+  monthly: string;
+  rate: string;
+  years: string;
+};
+type CalculatorValues = MortgageValues | LoanValues | InvestmentValues;
 type Summary = {
   monthlyCents: number;
   totalInterestCents: number;
@@ -117,6 +136,12 @@ const loanDefaults: LoanValues = {
   termUnit: "months",
   extra: "0",
   date: today,
+};
+const investmentDefaults: InvestmentValues = {
+  initial: "10000",
+  monthly: "500",
+  rate: "7",
+  years: "10",
 };
 const palettes = {
   light: {
@@ -177,7 +202,7 @@ function useReducedMotion() {
   return reduced;
 }
 function useCalculatorDraft<T extends CalculatorValues>(
-  kind: ScenarioKind,
+  kind: DraftKind,
   defaults: T,
   loaded?: Record<string, string | number>,
 ): [T, React.Dispatch<React.SetStateAction<T>>] {
@@ -239,6 +264,50 @@ function Field({
     </View>
   );
 }
+function CompactField({
+  t,
+  label,
+  value,
+  onChange,
+  suffix,
+  error,
+}: {
+  t: Theme;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  suffix: string;
+  error?: string;
+}) {
+  return (
+    <View style={[s.compactField, { borderColor: t.border }]}>
+      <View style={s.compactLabelWrap}>
+        <Text style={[s.compactLabel, { color: t.text }]}>{label}</Text>
+        {Boolean(error) && (
+          <Text accessibilityRole="alert" style={[s.compactError, { color: t.danger }]}>
+            {error}
+          </Text>
+        )}
+      </View>
+      <View
+        style={[
+          s.compactInputBox,
+          { backgroundColor: t.soft, borderColor: error ? t.danger : t.border },
+        ]}
+      >
+        <TextInput
+          accessibilityLabel={label}
+          value={value}
+          onChangeText={onChange}
+          keyboardType="decimal-pad"
+          selectTextOnFocus
+          style={[s.compactInput, { color: t.text }]}
+        />
+        <Text style={[s.compactSuffix, { color: t.muted }]}>{suffix}</Text>
+      </View>
+    </View>
+  );
+}
 function Card({
   t,
   title,
@@ -279,6 +348,48 @@ function Metric({
       >
         {value}
       </Text>
+    </View>
+  );
+}
+function PaymentDetails({
+  t,
+  monthlyInterestCents,
+  totalInterestCents,
+  totalCostCents,
+}: {
+  t: Theme;
+  monthlyInterestCents: number;
+  totalInterestCents: number;
+  totalCostCents: number;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={[s.paymentDetails, { borderColor: t.border }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={open ? "Hide payment details" : "Show payment details"}
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((value) => !value)}
+        style={s.paymentDetailsButton}
+      >
+        <Text style={[s.paymentDetailsLabel, { color: t.muted }]}>Payment details</Text>
+        <Text style={[s.paymentDetailsChevron, { color: t.muted }]}>{open ? "⌃" : "⌄"}</Text>
+      </Pressable>
+      {open && (
+        <View style={s.metricGrid}>
+          <Metric
+            t={t}
+            label="Monthly interest"
+            value={money(monthlyInterestCents, true)}
+          />
+          <Metric
+            t={t}
+            label="Total interest"
+            value={money(totalInterestCents)}
+          />
+          <Metric t={t} label="Total cost" value={money(totalCostCents)} />
+        </View>
+      )}
     </View>
   );
 }
@@ -678,6 +789,15 @@ function Mortgage({
         schedule: result.schedule,
       }
     : null;
+  const mortgageTotalCostCents = result
+    ? down +
+      result.totalPaidCents +
+      (result.monthlyTaxesCents +
+        result.monthlyInsuranceCents +
+        optionalCents(v.hoa) +
+        optionalCents(v.pmi)) *
+        result.schedule.length
+    : 0;
   return (
     <>
       <Card t={t}>
@@ -838,6 +958,12 @@ function Mortgage({
               label="Estimated monthly housing payment"
               value={money(result.monthlyTotalCents, true)}
             />
+            <PaymentDetails
+              t={t}
+              monthlyInterestCents={result.schedule[0]?.interestCents ?? 0}
+              totalInterestCents={result.totalInterestCents}
+              totalCostCents={mortgageTotalCostCents}
+            />
             <View style={s.metricGrid}>
               <Metric
                 t={t}
@@ -868,11 +994,6 @@ function Mortgage({
                 t={t}
                 label="PMI"
                 value={money(optionalCents(v.pmi), true)}
-              />
-              <Metric
-                t={t}
-                label="Total interest"
-                value={money(result.totalInterestCents)}
               />
               <Metric t={t} label="Payoff" value={result.payoffDate} />
             </View>
@@ -987,24 +1108,23 @@ function Loans({
           Test a payoff plan, then make it yours.
         </Text>
       </Card>
-      <Card t={t} title="Loan details">
-        <Field
+      <Card t={t} title="Loan calculator">
+        <CompactField
           t={t}
-          label="Loan amount"
+          label="Amount"
           value={v.amount}
           onChange={(value) => set("amount", value)}
           error={errors.amount}
           suffix="$"
         />
-        <Field
+        <CompactField
           t={t}
-          label="Interest rate"
-          value={v.rate}
-          onChange={(value) => set("rate", value)}
-          error={errors.rate}
-          suffix="%"
+          label="Term"
+          value={v.term}
+          onChange={(value) => set("term", value)}
+          error={errors.term}
+          suffix={v.termUnit === "months" ? "mo" : "yr"}
         />
-        <Text style={[s.label, { color: t.muted }]}>Term unit</Text>
         <Toggle
           t={t}
           options={["Months", "Years"]}
@@ -1013,13 +1133,13 @@ function Loans({
             switchUnit(value === "Months" ? "months" : "years")
           }
         />
-        <Field
+        <CompactField
           t={t}
-          label="Term"
-          value={v.term}
-          onChange={(value) => set("term", value)}
-          error={errors.term}
-          suffix={v.termUnit}
+          label="Rate"
+          value={v.rate}
+          onChange={(value) => set("rate", value)}
+          error={errors.rate}
+          suffix="%"
         />
       </Card>
       <AdvancedButton
@@ -1058,21 +1178,17 @@ function Loans({
               label="Estimated monthly payment"
               value={money(monthly, true)}
             />
+            <PaymentDetails
+              t={t}
+              monthlyInterestCents={result.schedule[0]?.interestCents ?? 0}
+              totalInterestCents={result.totalInterestCents}
+              totalCostCents={result.totalPaidCents}
+            />
             <View style={s.metricGrid}>
               <Metric
                 t={t}
                 label="Scheduled payment"
                 value={money(result.regularPaymentCents, true)}
-              />
-              <Metric
-                t={t}
-                label="Total interest"
-                value={money(result.totalInterestCents)}
-              />
-              <Metric
-                t={t}
-                label="Total paid"
-                value={money(result.totalPaidCents)}
               />
               <Metric t={t} label="Payoff" value={result.payoffDate} />
               <Metric
@@ -1098,6 +1214,131 @@ function Loans({
     </>
   );
 }
+function Investment({ t }: { t: Theme }) {
+  const [v, setV] = useCalculatorDraft("investment", investmentDefaults);
+  const set = <K extends keyof InvestmentValues>(
+    key: K,
+    value: InvestmentValues[K],
+  ) => setV((old) => ({ ...old, [key]: value }));
+  const years = numberValue(v.years);
+  const errors = {
+    initial: nonNegativeError(v.initial, "Starting amount", false),
+    monthly: nonNegativeError(v.monthly, "Monthly contribution", false),
+    rate:
+      !Number.isFinite(numberValue(v.rate)) ||
+      numberValue(v.rate) < -100 ||
+      numberValue(v.rate) > 100
+        ? "Return must be between -100% and 100%."
+        : "",
+    years:
+      !Number.isInteger(years) || years < 1 || years > 100
+        ? "Years must be a whole number from 1 to 100."
+        : "",
+  };
+  const visibleErrors = Object.values(errors).filter(Boolean);
+  const computed = useMemo(() => {
+    if (visibleErrors.length)
+      return { result: null, error: visibleErrors[0] };
+    try {
+      return {
+        result: calculateInvestment({
+          initialCents: cents(v.initial),
+          monthlyContributionCents: cents(v.monthly),
+          annualReturnPercent: numberValue(v.rate),
+          years,
+        }),
+        error: "",
+      };
+    } catch (error) {
+      return {
+        result: null,
+        error: error instanceof Error ? error.message : "Check the highlighted fields.",
+      };
+    }
+  }, [v, years, visibleErrors.join("|")]);
+  const result = computed.result;
+  const chartPoints = result?.yearly.filter(
+    (_, index) => index % Math.max(1, Math.ceil(result.yearly.length / 18)) === 0,
+  );
+  const maxValue = investmentChartScaleMax(chartPoints ?? []);
+  return (
+    <>
+      <Card t={t}>
+        <Text style={[s.eyebrow, { color: t.accent }]}>COMPOUND GROWTH</Text>
+        <Text style={[s.title, { color: t.text }]}>Investment</Text>
+        <Text style={[s.intro, { color: t.muted }]}>See what steady investing could become.</Text>
+      </Card>
+      <Card t={t} title="Investment calculator">
+        <CompactField
+          t={t}
+          label="Starting amount"
+          value={v.initial}
+          onChange={(value) => set("initial", value)}
+          error={errors.initial}
+          suffix="$"
+        />
+        <CompactField
+          t={t}
+          label="Monthly addition"
+          value={v.monthly}
+          onChange={(value) => set("monthly", value)}
+          error={errors.monthly}
+          suffix="$"
+        />
+        <CompactField
+          t={t}
+          label="Annual return"
+          value={v.rate}
+          onChange={(value) => set("rate", value)}
+          error={errors.rate}
+          suffix="%"
+        />
+        <CompactField
+          t={t}
+          label="Time"
+          value={v.years}
+          onChange={(value) => set("years", value)}
+          error={errors.years}
+          suffix="yr"
+        />
+      </Card>
+      {computed.error && <ResultError t={t} message={computed.error} />}
+      {result && (
+        <Card t={t}>
+          <Metric
+            t={t}
+            hero
+            label={`Estimated value after ${v.years} years`}
+            value={money(result.futureValueCents, true)}
+          />
+          <View style={s.metricGrid}>
+            <Metric
+              t={t}
+              label="Total contributed"
+              value={money(result.totalContributedCents)}
+            />
+            <Metric t={t} label="Estimated growth" value={money(result.growthCents)} />
+          </View>
+          <View accessibilityLabel="Projected investment growth" style={s.chart}>
+            {chartPoints?.map((point) => (
+              <View
+                key={point.year}
+                style={[
+                  s.bar,
+                  {
+                    height: investmentChartBarHeight(point.valueCents, maxValue),
+                    backgroundColor: t.accent,
+                  },
+                ]}
+              />
+            ))}
+          </View>
+          <Text style={[s.caption, { color: t.muted }]}>Monthly compounding with contributions added at month end. Estimates are not guaranteed returns.</Text>
+        </Card>
+      )}
+    </>
+  );
+}
 const purchaseStatus: Partial<Record<Entitlement["state"], string>> = {
   pending: "Purchase pending approval. Pro unlocks after Apple verifies it.",
   cancelled: "Purchase cancelled. Nothing was charged.",
@@ -1114,7 +1355,8 @@ export default function App() {
   const scheme = useColorScheme();
   const [dark, setDark] = useState(scheme === "dark");
   const t = dark ? palettes.dark : palettes.light;
-  const [tab, setTab] = useState<Tab>("mortgage");
+  const [tab, setTab] = useState<Tab>("loan");
+  const [homeTab, setHomeTab] = useState<HomeTab>("loan");
   const [settings, setSettings] = useState(false);
   const [scenarioSheet, setScenarioSheet] = useState(false);
   const [paywall, setPaywall] = useState(false);
@@ -1148,6 +1390,17 @@ export default function App() {
   const [scenarioName, setScenarioName] = useState("");
   const [nameError, setNameError] = useState("");
   useEffect(() => initializePwa(), []);
+  useEffect(() => {
+    let active = true;
+    void loadHomeTab().then((saved) => {
+      if (!active) return;
+      setHomeTab(saved);
+      setTab(saved);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const applyEntitlement = useCallback((next: Entitlement) => {
     const selected = selectNewerEntitlement(entitlementRef.current, next);
     entitlementRef.current = selected;
@@ -1500,7 +1753,14 @@ export default function App() {
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={s.content}
           >
-            {tab === "mortgage" ? (
+            {tab === "loan" ? (
+              <Loans
+                key={`loan-${resetToken}`}
+                t={t}
+                actions={actions}
+                loaded={loaded?.kind === "loan" ? loaded.values : undefined}
+              />
+            ) : tab === "mortgage" ? (
               <Mortgage
                 key={`mortgage-${resetToken}`}
                 t={t}
@@ -1508,12 +1768,7 @@ export default function App() {
                 loaded={loaded?.kind === "mortgage" ? loaded.values : undefined}
               />
             ) : (
-              <Loans
-                key={`loan-${resetToken}`}
-                t={t}
-                actions={actions}
-                loaded={loaded?.kind === "loan" ? loaded.values : undefined}
-              />
+              <Investment key={`investment-${resetToken}`} t={t} />
             )}
             <AdBanner
               eligible={
@@ -1528,33 +1783,45 @@ export default function App() {
             accessibilityRole="tablist"
             style={[s.tabs, { backgroundColor: t.card, borderColor: t.border }]}
           >
-            {(["mortgage", "loan"] as Tab[]).map((value) => (
+            {primaryTabs.map((value) => {
+              const label =
+                value === "loan"
+                  ? "Loans"
+                  : value === "mortgage"
+                    ? "Mortgage"
+                    : "Investment";
+              const icon = value === "loan" ? "▣" : value === "mortgage" ? "⌂" : "↗";
+              return (
               <Pressable
                 key={value}
                 accessibilityRole="tab"
+                accessibilityLabel={label}
                 accessibilityState={{ selected: tab === value }}
                 onPress={() => {
                   setTab(value);
-                  if (loaded?.kind !== value) setLoaded(null);
+                  if (value === "investment" || loaded?.kind !== value) setLoaded(null);
                 }}
                 style={s.tab}
               >
-                <Text style={{ fontSize: 19 }}>
-                  {value === "mortgage" ? "⌂" : "◫"}
+                <Text style={{ fontSize: 18, color: tab === value ? t.accent : t.muted }}>
+                  {icon}
                 </Text>
                 <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
                   style={{
                     color: tab === value ? t.accent : t.muted,
                     fontWeight: "800",
                   }}
                 >
-                  {value === "mortgage" ? "Mortgage" : "Loans"}
+                  {label}
                 </Text>
                 {tab === value && (
                   <View style={[s.tabDot, { backgroundColor: t.accent }]} />
                 )}
               </Pressable>
-            ))}
+              );
+            })}
           </View>
         </KeyboardAvoidingView>
         <Modal
@@ -1615,6 +1882,31 @@ export default function App() {
                 accessibilityLabel="Dark appearance"
                 value={dark}
                 onValueChange={setDark}
+              />
+            </View>
+            <View style={s.settingGroup}>
+              <Text style={[s.strong, { color: t.text }]}>Home tab</Text>
+              <Text style={[s.caption, { color: t.muted }]}>Choose what opens when LoanWisp starts.</Text>
+              <Toggle
+                t={t}
+                options={["Loans", "Mortgage", "Investment"]}
+                selected={
+                  homeTab === "loan"
+                    ? "Loans"
+                    : homeTab === "mortgage"
+                      ? "Mortgage"
+                      : "Investment"
+                }
+                onSelect={(value) => {
+                  const next: HomeTab =
+                    value === "Loans"
+                      ? "loan"
+                      : value === "Mortgage"
+                        ? "mortgage"
+                        : "investment";
+                  setHomeTab(next);
+                  void saveHomeTab(next);
+                }}
               />
             </View>
             {monetizationEnabled && (
@@ -1679,17 +1971,19 @@ export default function App() {
               onPress={() =>
                 Alert.alert(
                   "Reset LoanWisp?",
-                  "Permanently remove saved scenarios?",
+                  "Permanently remove saved scenarios, calculator drafts, and preferences?",
                   [
                     { text: "Cancel" },
                     {
                       text: "Reset",
                       style: "destructive",
                       onPress: async () => {
-                        await resetLocalData();
+                        await Promise.all([resetLocalData(), resetPreferences()]);
                         setScenarios([]);
                         setSelected([]);
                         setLoaded(null);
+                        setHomeTab("loan");
+                        setTab("loan");
                         setResetToken((x) => x + 1);
                         setSettings(false);
                       },
@@ -1998,15 +2292,15 @@ const s = StyleSheet.create({
     width: "100%",
     maxWidth: 660,
     alignSelf: "center",
-    padding: 16,
-    gap: 14,
+    padding: 14,
+    gap: 10,
   },
   card: {
-    padding: 18,
-    borderRadius: 22,
+    padding: 16,
+    borderRadius: 20,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  cardTitle: { fontSize: 17, fontWeight: "800", marginBottom: 16 },
+  cardTitle: { fontSize: 17, fontWeight: "800", marginBottom: 12 },
   eyebrow: {
     fontSize: 11,
     fontWeight: "900",
@@ -2028,6 +2322,35 @@ const s = StyleSheet.create({
   input: { flex: 1, fontSize: 17, fontWeight: "600", paddingVertical: 10 },
   suffix: { marginLeft: 6, fontSize: 11 },
   error: { fontSize: 12, marginTop: 4 },
+  compactField: {
+    minHeight: 70,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  compactLabelWrap: { flex: 1, minWidth: 0 },
+  compactLabel: { fontSize: 16, fontWeight: "800" },
+  compactError: { fontSize: 10, marginTop: 2 },
+  compactInputBox: {
+    width: "48%",
+    minWidth: 132,
+    minHeight: 50,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  compactInput: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 23,
+    fontWeight: "800",
+    textAlign: "right",
+    paddingVertical: 8,
+  },
+  compactSuffix: { marginLeft: 5, fontSize: 12, fontWeight: "700" },
   errorSummary: { fontSize: 14, fontWeight: "700" },
   two: { flexDirection: "row", gap: 10 },
   toggle: {
@@ -2058,7 +2381,20 @@ const s = StyleSheet.create({
   metric: { flex: 1, minWidth: 130, paddingVertical: 5 },
   metricLabel: { fontSize: 12, fontWeight: "700" },
   metricValue: { fontSize: 18, fontWeight: "800" },
-  hero: { fontSize: 38, fontWeight: "900" },
+  hero: { fontSize: 36, fontWeight: "900" },
+  paymentDetails: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    marginTop: 12,
+  },
+  paymentDetailsButton: {
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  paymentDetailsLabel: { fontSize: 12, fontWeight: "800" },
+  paymentDetailsChevron: { fontSize: 17, fontWeight: "800" },
   metricGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -2139,6 +2475,7 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
+  settingGroup: { gap: 8, paddingTop: 6 },
   buy: {
     minHeight: 53,
     borderRadius: 16,

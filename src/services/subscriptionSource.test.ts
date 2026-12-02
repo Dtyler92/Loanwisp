@@ -61,10 +61,23 @@ describe("annual Pro subscription source", () => {
     expect(app).toContain("EXPO_PUBLIC_TERMS_URL");
   });
 
-  it("keeps exactly the Mortgage and Loans primary tabs", () => {
+  it("keeps exactly the Loans, Mortgage, and Investment primary tabs", () => {
     const app = read("App.tsx");
-    expect(app).toContain('type Tab = "mortgage" | "loan"');
-    expect(app).toContain('(["mortgage", "loan"] as Tab[])');
+    expect(app).toContain('type Tab = "loan" | "mortgage" | "investment"');
+    expect(app).toContain('const primaryTabs: Tab[] = ["loan", "mortgage", "investment"]');
+    expect(app).toContain('useState<Tab>("loan")');
+    expect(app).toContain("function Investment(");
+    expect(app).toContain("saveHomeTab");
+  });
+
+  it("keeps payment cost details collapsed until the user expands them", () => {
+    const app = read("App.tsx");
+    expect(app).toContain("function PaymentDetails(");
+    expect(app).toContain("useState(false)");
+    expect(app).toContain('label="Monthly interest"');
+    expect(app).toContain('label="Total interest"');
+    expect(app).toContain('label="Total cost"');
+    expect(app).toContain('accessibilityState={{ expanded: open }}');
   });
 
   it("requires subscription type and expiry checks in every native entitlement path", () => {
