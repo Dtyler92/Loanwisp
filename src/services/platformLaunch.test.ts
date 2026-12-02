@@ -53,6 +53,50 @@ describe("PWA and Android launch configuration", () => {
     );
   });
 
+  it("publishes release-ready legal and support pages at clean URLs", () => {
+    const vercel = JSON.parse(read("vercel.json"));
+    expect(vercel).toMatchObject({
+      buildCommand: "npm run build:web",
+      outputDirectory: "dist",
+      cleanUrls: true,
+    });
+
+    for (const page of ["privacy", "terms", "support"]) {
+      const html = read(`public/${page}.html`);
+      expect(html).toContain("<!doctype html>");
+      expect(html).toContain("Tourbillion LLC");
+      expect(html).toContain("Tyler@tourbillionenergy.com");
+      expect(html).not.toMatch(/development (privacy|terms|support|draft)/i);
+      expect(html).not.toContain("not a release-ready");
+    }
+
+    const privacy = read("public/privacy.html");
+    expect(privacy).not.toMatch(/clear site\/app storage, or remove the app/i);
+    expect(privacy).toMatch(/uninstalling an installed web app does not reliably clear/i);
+
+    const terms = read("public/terms.html");
+    expect(terms).toContain("Commonwealth of Pennsylvania");
+    expect(terms).toContain("United States");
+
+    const app = read("App.tsx");
+    expect(app).toContain('? "/privacy"');
+    expect(app).toContain('? "/terms"');
+    expect(app).toContain('? "/support"');
+    expect(app).not.toMatch(/\/(privacy|terms|support)\.md/);
+
+    const configuration = read("CONFIGURATION.md");
+    expect(configuration).toContain("https://loanwisp.vercel.app/privacy");
+    expect(configuration).toContain("Tourbillion LLC");
+    expect(configuration).not.toMatch(/public\/(privacy|terms|support)\.md/);
+
+    const worker = read("public/service-worker.js");
+    expect(worker).toContain('"/privacy"');
+    expect(worker).toContain('"/terms"');
+    expect(worker).toContain('"/support"');
+    expect(worker).toContain("cache.put(url.pathname");
+    expect(worker).not.toContain('cache.put("/", response.clone())');
+  });
+
   it("keeps launch monetization disabled by default", () => {
     const monetization = read("src/services/monetization.ts");
     const app = read("App.tsx");

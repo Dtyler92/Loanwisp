@@ -13,9 +13,9 @@ const productSources = [
   "app.config.js",
   "modules/loanwisp-storekit/ios/LoanWispStoreKit.podspec",
   "modules/loanwisp-storekit/ios/LoanWispStoreKitModule.swift",
-  "public/privacy.md",
-  "public/support.md",
-  "public/terms.md",
+  "public/privacy.html",
+  "public/support.html",
+  "public/terms.html",
   "src/services/storeKit.ts",
 ];
 

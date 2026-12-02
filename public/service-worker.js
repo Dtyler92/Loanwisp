@@ -1,15 +1,15 @@
 /* global caches, fetch, self, URL */
 
-const CACHE_VERSION = "loanwisp-pwa-v1";
+const CACHE_VERSION = "loanwisp-pwa-v2";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
   "/icon-192.png",
   "/icon-512.png",
   "/favicon.ico",
-  "/privacy.md",
-  "/support.md",
-  "/terms.md",
+  "/privacy",
+  "/support",
+  "/terms",
 ];
 
 async function cacheAppShell() {
@@ -58,7 +58,10 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then(async (response) => {
-          if (response.ok) (await caches.open(CACHE_VERSION)).put("/", response.clone());
+          if (response.ok) {
+            const cache = await caches.open(CACHE_VERSION);
+            await cache.put(url.pathname, response.clone());
+          }
           return response;
         })
         .catch(async () => (await caches.match(request)) || (await caches.match("/"))),

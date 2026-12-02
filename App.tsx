@@ -1450,17 +1450,17 @@ export default function App() {
   const privacyUrl =
     process.env.EXPO_PUBLIC_PRIVACY_URL ||
     (Platform.OS === "web"
-      ? "/privacy.md"
+      ? "/privacy"
       : "https://example.com/loanwisp/privacy");
   const supportUrl =
     process.env.EXPO_PUBLIC_SUPPORT_URL ||
     (Platform.OS === "web"
-      ? "/support.md"
+      ? "/support"
       : "https://example.com/loanwisp/support");
   const termsUrl =
     process.env.EXPO_PUBLIC_TERMS_URL ||
     (Platform.OS === "web"
-      ? "/terms.md"
+      ? "/terms"
       : "https://example.com/loanwisp/terms");
   const manageSubscriptionUrl = "https://apps.apple.com/account/subscriptions";
   const purchaseReady =

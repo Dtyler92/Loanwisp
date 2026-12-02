@@ -19,7 +19,7 @@ This checkout is development-safe. Launch monetization defaults off, all feature
 ## Subscription links and disclosure
 The purchase sheet states that the subscription auto-renews annually until canceled, charges the Apple ID at confirmation, can be canceled or managed in Apple account settings, and supports restoring purchases. It links to Apple's subscription-management page and the configured Terms of Use without adding a primary tab.
 
-Set `EXPO_PUBLIC_PRIVACY_URL`, `EXPO_PUBLIC_TERMS_URL`, and `EXPO_PUBLIC_SUPPORT_URL` to final public HTTPS destinations. Production config evaluation rejects missing, non-HTTPS, and common placeholder values. The pages under `public/` are development drafts, not publisher-approved release destinations. Keep the final links functional in the binary and include required legal/support links in App Store metadata.
+Set `EXPO_PUBLIC_PRIVACY_URL`, `EXPO_PUBLIC_TERMS_URL`, and `EXPO_PUBLIC_SUPPORT_URL` to the published HTTPS destinations. Production config evaluation rejects missing, non-HTTPS, and common placeholder values. The production pages are operated by Tourbillion LLC and published at `https://loanwisp.vercel.app/privacy`, `https://loanwisp.vercel.app/terms`, and `https://loanwisp.vercel.app/support`; support uses `Tyler@tourbillionenergy.com`. Keep those links functional in the binary and include required legal/support links in App Store metadata.
 
 ## AdMob build profiles and consent
 When `EXPO_PUBLIC_MONETIZATION_ENABLED=true`, `app.config.js` and `eas.json` provide separate development and production ad paths:
@@ -32,6 +32,10 @@ When `EXPO_PUBLIC_MONETIZATION_ENABLED=true`, `app.config.js` and `eas.json` pro
 Required production legal values, plus monetization values only after its future activation (use EAS's `production` environment or equivalent CI secrets; do not put live IDs in source):
 ```bash
 EXPO_PUBLIC_BUILD_PROFILE=production
+EXPO_PUBLIC_MONETIZATION_ENABLED=false
+EXPO_PUBLIC_PRIVACY_URL=https://loanwisp.vercel.app/privacy
+EXPO_PUBLIC_SUPPORT_URL=https://loanwisp.vercel.app/support
+EXPO_PUBLIC_TERMS_URL=https://loanwisp.vercel.app/terms
 # Future monetized builds only:
 EXPO_PUBLIC_MONETIZATION_ENABLED=true
 EXPO_PUBLIC_ADMOB_ANDROID_APP_ID=ca-app-pub-<publisher>~<app>
@@ -39,12 +43,9 @@ EXPO_PUBLIC_ADMOB_IOS_APP_ID=ca-app-pub-<publisher>~<app>
 EXPO_PUBLIC_ADMOB_ANDROID_BANNER_ID=ca-app-pub-<publisher>/<unit>
 EXPO_PUBLIC_ADMOB_IOS_BANNER_ID=ca-app-pub-<publisher>/<unit>
 EXPO_PUBLIC_PRO_PRODUCT_ID=com.dtyler.loanwisp.pro.annual
-EXPO_PUBLIC_PRIVACY_URL=https://your-domain.example/privacy
-EXPO_PUBLIC_SUPPORT_URL=https://your-domain.example/support
-EXPO_PUBLIC_TERMS_URL=https://your-domain.example/terms
 ```
 
-`npm run validate:release` is expected to fail in this checkout because final legal URLs are intentionally absent. Free launch builds require the three final legal/support URLs. Future monetized builds additionally require the opt-in flag and all four AdMob values.
+`npm run validate:release` is expected to fail when the three legal URL environment variables are absent. Vercel production config supplies the canonical URLs above. Future monetized builds additionally require the opt-in flag and all four AdMob values.
 
 Configure the Google UMP message in AdMob for every served region. Do not add ATT unless the final setup actually performs cross-app tracking; if that changes, update permission copy, consent UX, policy, and store privacy labels first.
 
@@ -54,7 +55,7 @@ Configure the Google UMP message in AdMob for every served region. Do not add AT
 2. use Xcode's privacy report/archive validation to ensure the manifest is discovered and merged;
 3. reconcile it with every dependency privacy manifest and the final App Privacy answers.
 
-`public/privacy.md`, `public/support.md`, and `public/terms.md` describe this development checkout but are not final legal/support destinations. Supply final public HTTPS URLs, publisher/contact details, and a monitored support email or portal before release.
+`public/privacy.html`, `public/terms.html`, and `public/support.html` are the source for the clean production routes `/privacy`, `/terms`, and `/support`. They identify Tourbillion LLC as operator, use `Tyler@tourbillionenergy.com` as the monitored contact, and state Pennsylvania, USA as the governing jurisdiction. Reconcile these pages with shipped SDK behavior and store disclosures before every release.
 
 ## Verification commands
 ```bash
