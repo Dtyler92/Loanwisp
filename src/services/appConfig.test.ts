@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const root = resolve(import.meta.dirname, "../..");
+const appConfig = JSON.parse(readFileSync(resolve(root, "app.json"), "utf8")).expo;
 const validAds = {
   EXPO_PUBLIC_ADMOB_ANDROID_APP_ID: "ca-app-pub-1234567890123456~1234567890",
   EXPO_PUBLIC_ADMOB_IOS_APP_ID: "ca-app-pub-1234567890123456~1234567891",
@@ -68,6 +70,27 @@ const runMonetizedProductionWithoutAds = () => {
   });
 };
 
+const runResolvedProductionConfig = () =>
+  spawnSync(
+    process.execPath,
+    [
+      "-e",
+      "const base=require('./app.json').expo; console.log(JSON.stringify(require('./app.config.js')({config:base})))",
+    ],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EAS_BUILD_PROFILE: "production",
+        EXPO_PUBLIC_MONETIZATION_ENABLED: "false",
+        EXPO_PUBLIC_PRIVACY_URL: "https://loanwisp.app/privacy",
+        EXPO_PUBLIC_TERMS_URL: "https://loanwisp.app/terms",
+        EXPO_PUBLIC_SUPPORT_URL: "https://loanwisp.app/support",
+      },
+    },
+  );
+
 describe("production legal URL configuration", () => {
   it("allows the free launch phase without AdMob credentials", () => {
     const result = runFreeProductionConfig();
@@ -110,5 +133,53 @@ describe("production legal URL configuration", () => {
       EXPO_PUBLIC_SUPPORT_URL: "https://loanwisp.app/support",
     });
     expect(result.status, result.stderr).toBe(0);
+  });
+});
+
+describe("iOS release identity", () => {
+  it("keeps the approved identity and universal device layout", () => {
+    expect(appConfig).toMatchObject({
+      name: "LoanWisp",
+      slug: "loanwisp",
+      scheme: "loanwisp",
+      orientation: "default",
+      icon: "./assets/icon.png",
+      owner: "dtyler92",
+      ios: {
+        supportsTablet: true,
+        bundleIdentifier: "com.dtyler.loanwisp",
+        buildNumber: "1",
+        deploymentTarget: "15.1",
+        infoPlist: {
+          CFBundleDisplayName: "LoanWisp",
+          ITSAppUsesNonExemptEncryption: false,
+        },
+      },
+    });
+  });
+
+  it("stays linked to the intended EAS project", () => {
+    expect(appConfig.extra.eas.projectId).toBe(
+      "10d4ef34-bc75-43e5-915b-8222b9e843da",
+    );
+  });
+
+  it("preserves identity and legal URLs after dynamic config composition", () => {
+    const result = runResolvedProductionConfig();
+    expect(result.status, result.stderr).toBe(0);
+    const resolved = JSON.parse(result.stdout);
+    expect(resolved.ios).toMatchObject({
+      supportsTablet: true,
+      bundleIdentifier: "com.dtyler.loanwisp",
+      buildNumber: "1",
+    });
+    expect(resolved.extra).toMatchObject({
+      buildProfile: "production",
+      monetizationEnabled: false,
+      privacyUrl: "https://loanwisp.app/privacy",
+      termsUrl: "https://loanwisp.app/terms",
+      supportUrl: "https://loanwisp.app/support",
+      eas: { projectId: "10d4ef34-bc75-43e5-915b-8222b9e843da" },
+    });
   });
 });

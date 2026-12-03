@@ -4,12 +4,13 @@
     "slug": "loanwisp",
     "scheme": "loanwisp",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": false,
+      "supportsTablet": true,
       "bundleIdentifier": "com.dtyler.loanwisp",
+      "buildNumber": "1",
       "deploymentTarget": "15.1",
       "infoPlist": {
         "CFBundleDisplayName": "LoanWisp",
@@ -45,6 +46,12 @@
           "delayAppMeasurementInit": true
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "10d4ef34-bc75-43e5-915b-8222b9e843da"
+      }
+    },
+    "owner": "dtyler92"
   }
 }
