@@ -24,4 +24,30 @@ describe('PDF report', () => {
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;');
   });
+
+  it('localizes PDF labels and every schedule monetary value', () => {
+    const result = buildSchedule({ principalCents: 1_000_00, annualRatePercent: 5, termMonths: 2, startDate: '2026-01-01' });
+    const html = buildPdfHtml({
+      title: 'Plan',
+      subtitle: 'Resumen',
+      metrics: [],
+      schedule: result.schedule,
+      language: 'es',
+      currency: 'EUR',
+    });
+    expect(html).toContain('<html lang="es">');
+    expect(html).toContain('<th>Pago</th>');
+    expect(html).toContain('<th>Capital</th>');
+    expect(html).toContain('€');
+    expect(html).not.toContain('$');
+  });
+
+  it('formats schedule minor units at the selected currency precision', () => {
+    const schedule = [{ month: 1, date: '2026-01-01', paymentCents: 1234, principalCents: 1000, interestCents: 234, balanceCents: 0 }];
+    const jpy = buildPdfHtml({ title: 'JPY', subtitle: 'Plan', metrics: [], schedule, currency: 'JPY' });
+    const kwd = buildPdfHtml({ title: 'KWD', subtitle: 'Plan', metrics: [], schedule, currency: 'KWD' });
+    expect(jpy).toMatch(/¥1,234|JPY\u00a01,234/);
+    expect(jpy).not.toContain('1,234.00');
+    expect(kwd).toContain('1.234');
+  });
 });

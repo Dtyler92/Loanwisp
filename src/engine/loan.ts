@@ -1,3 +1,6 @@
+import type { Language } from "../services/localization";
+import { parseLocalizedNumber } from "../services/numeric";
+
 export type LoanInput = {
   principalCents: number;
   annualRatePercent: number;
@@ -48,16 +51,19 @@ export function convertTermValue(
   value: string,
   from: TermUnit,
   to: TermUnit,
+  language: Language = "en",
 ): string {
   if (from === to || !value.trim()) return value;
-  const parsed = Number(value);
+  const parsed = parseLocalizedNumber(value, language);
   if (!Number.isFinite(parsed)) return value;
-  return String(to === "years" ? parsed / 12 : parsed * 12);
+  const converted = to === "years" ? parsed / 12 : parsed * 12;
+  const precise = String(converted);
+  return language === "es" ? precise.replace(".", ",") : precise;
 }
 
-export function termToMonths(value: string, unit: TermUnit): number | null {
+export function termToMonths(value: string, unit: TermUnit, language: Language = "en"): number | null {
   if (!value.trim()) return null;
-  const parsed = Number(value);
+  const parsed = parseLocalizedNumber(value, language);
   if (!Number.isFinite(parsed) || parsed <= 0) return null;
   const months = unit === "years" ? parsed * 12 : parsed;
   return Number.isSafeInteger(months) && months <= MAX_TERM_MONTHS
@@ -90,6 +96,7 @@ export function validateLoan(
 ): string[] {
   const errors: string[] = [];
   if (!Number.isFinite(input.principalCents)) errors.push("Enter an amount.");
+  else if (!Number.isSafeInteger(input.principalCents)) errors.push("Amount must be a safe integer minor-unit value.");
   else if (input.principalCents < 0) errors.push("Amount cannot be negative.");
   if (
     !Number.isFinite(input.annualRatePercent) ||
@@ -108,15 +115,15 @@ export function buildSchedule(input: LoanInput): LoanResult {
   const errors = validateLoan(input);
   if (errors.length) throw new Error(errors.join(" "));
   if (
-    !Number.isFinite(input.extraPaymentCents ?? 0) ||
+    !Number.isSafeInteger(input.extraPaymentCents ?? 0) ||
     (input.extraPaymentCents ?? 0) < 0
   )
-    throw new Error("Extra payment cannot be negative or empty.");
+    throw new Error("Extra payment must be a non-negative safe integer minor-unit value.");
   const start = input.startDate || currentLocalIsoDate();
   if (!isValidIsoDate(start))
     throw new Error("First payment date must be a real date using YYYY-MM-DD.");
-  const principal = Math.round(input.principalCents);
-  const extra = Math.round(input.extraPaymentCents ?? 0);
+  const principal = input.principalCents;
+  const extra = input.extraPaymentCents ?? 0;
   if (principal === 0)
     return {
       regularPaymentCents: 0,
@@ -130,26 +137,34 @@ export function buildSchedule(input: LoanInput): LoanResult {
     monthlyRate === 0
       ? principal / input.termMonths
       : (principal * monthlyRate) /
-        (1 - Math.pow(1 + monthlyRate, -input.termMonths));
+        -Math.expm1(-input.termMonths * Math.log1p(monthlyRate));
   // Contractual payments use conventional nearest-cent rounding. Cent-level
   // interest can leave the last installment slightly above or below that amount,
   // so the final term month is adjusted to clear the exact remaining balance.
-  const regularPaymentCents = Math.max(1, Math.round(raw));
+  if (!Number.isFinite(raw) || !Number.isSafeInteger(Math.round(raw)))
+    throw new Error("Calculated payment exceeds the safe renderable range.");
+  const firstInterestCents = Math.round(principal * monthlyRate);
+  const regularPaymentCents = Math.max(1, Math.round(raw), firstInterestCents + 1);
   const schedule: ScheduleRow[] = [];
   let balance = principal;
   let totalInterestCents = 0;
   for (let month = 1; balance > 0 && month <= input.termMonths; month += 1) {
     const interestCents = Math.round(balance * monthlyRate);
     const due = balance + interestCents;
+    const plannedPayment = regularPaymentCents + extra;
+    if (!Number.isSafeInteger(interestCents) || !Number.isSafeInteger(due) || !Number.isSafeInteger(plannedPayment))
+      throw new Error("Calculated payment exceeds the safe renderable range.");
     const paymentCents =
       month === input.termMonths
         ? due
-        : Math.min(due, regularPaymentCents + extra);
+        : Math.min(due, plannedPayment);
     const principalCents = paymentCents - interestCents;
     if (principalCents <= 0)
       throw new Error("Payment is too small to reduce principal.");
     balance -= principalCents;
     totalInterestCents += interestCents;
+    if (!Number.isSafeInteger(balance) || !Number.isSafeInteger(totalInterestCents))
+      throw new Error("Loan totals exceed the safe renderable range.");
     schedule.push({
       month,
       date: dateAtMonth(start, month - 1),
@@ -161,11 +176,18 @@ export function buildSchedule(input: LoanInput): LoanResult {
   }
   if (balance > 0)
     throw new Error("Loan did not amortize within the requested term.");
+  const totalPaidCents = schedule.reduce((sum, row) => {
+    const next = sum + row.paymentCents;
+    if (!Number.isSafeInteger(next)) throw new Error("Loan totals exceed the safe renderable range.");
+    return next;
+  }, 0);
+  if (totalPaidCents !== principal + totalInterestCents)
+    throw new Error("Loan totals failed to reconcile.");
   return {
     regularPaymentCents,
     schedule,
     totalInterestCents,
-    totalPaidCents: principal + totalInterestCents,
+    totalPaidCents,
     payoffDate: schedule.at(-1)?.date ?? start,
   };
 }
@@ -173,7 +195,11 @@ export function buildSchedule(input: LoanInput): LoanResult {
 export function calculateMortgage(input: MortgageInput) {
   if (!Number.isFinite(input.priceCents))
     throw new Error("Enter a home price.");
+  if (!Number.isSafeInteger(input.priceCents))
+    throw new Error("Home price must be a safe integer minor-unit value.");
   if (input.priceCents < 0) throw new Error("Home price cannot be negative.");
+  if (!Number.isSafeInteger(input.downPaymentCents))
+    throw new Error("Down payment must be a safe integer minor-unit value.");
   if (input.downPaymentCents < 0)
     throw new Error("Down payment cannot be negative.");
   if (input.downPaymentCents > input.priceCents)
@@ -185,11 +211,11 @@ export function calculateMortgage(input: MortgageInput) {
     input.monthlyPmiCents,
     input.extraPrincipalCents,
   ];
-  if (costs.some((value) => !Number.isFinite(value) || value < 0))
+  if (costs.some((value) => !Number.isSafeInteger(value) || value < 0))
     throw new Error(
-      "Property costs and extra principal must be zero or greater.",
+      "Property costs and extra principal must be non-negative safe integer minor-unit values.",
     );
-  const financedCents = Math.round(input.priceCents - input.downPaymentCents);
+  const financedCents = input.priceCents - input.downPaymentCents;
   const loan = buildSchedule({
     principalCents: financedCents,
     annualRatePercent: input.annualRatePercent,
@@ -212,12 +238,20 @@ export function calculateMortgage(input: MortgageInput) {
     termMonths: input.termMonths,
     startDate: input.firstPaymentDate,
   });
+  const payoffMonths = financedCents === 0 ? input.termMonths : loan.schedule.length;
+  const recurringMonthlyCents = monthlyTaxesCents + monthlyInsuranceCents + input.monthlyHoaCents + input.monthlyPmiCents;
+  const recurringTotalCents = recurringMonthlyCents * payoffMonths;
+  const totalCostCents = input.downPaymentCents + loan.totalPaidCents + recurringTotalCents;
+  if (![monthlyTotalCents, recurringMonthlyCents, recurringTotalCents, totalCostCents].every(Number.isSafeInteger))
+    throw new Error("Mortgage totals exceed the safe renderable range.");
   return {
     ...loan,
     financedCents,
     monthlyTaxesCents,
     monthlyInsuranceCents,
     firstFinancedPaymentCents,
+    recurringTotalCents,
+    totalCostCents,
     monthlyTotalCents:
       financedCents === 0
         ? monthlyTaxesCents +

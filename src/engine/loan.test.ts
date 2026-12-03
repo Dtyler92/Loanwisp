@@ -180,6 +180,8 @@ describe("integer-cent amortization engine", () => {
     expect(oneMonthInYears).toBe("0.08333333333333333");
     expect(convertTermValue(oneMonthInYears, "years", "months")).toBe("1");
     expect(termToMonths(oneMonthInYears, "years")).toBe(1);
+    expect(convertTermValue("18", "months", "years", "es")).toBe("1,5");
+    expect(termToMonths("1,5", "years", "es")).toBe(18);
   });
 
   it("rejects impossible calendar dates", () => {

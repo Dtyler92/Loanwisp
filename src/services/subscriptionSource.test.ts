@@ -49,15 +49,16 @@ describe("annual Pro subscription source", () => {
 
   it("shows localized annual pricing and required renewal disclosures near purchase", () => {
     const app = read("App.tsx");
+    const copy = `${app}\n${read("src/services/localization.ts")}`;
 
     expect(app).toContain("entitlement.displayPrice");
-    expect(app).toContain("/ year");
-    expect(app).toMatch(/auto-renews annually until canceled/i);
-    expect(app).toMatch(/charged\s+to your Apple ID/i);
-    expect(app).toMatch(/cancel or manage[\s\S]*Apple account settings/i);
-    expect(app).toContain("Restore purchases");
-    expect(app).toContain("Manage subscription");
-    expect(app).toContain("Terms of Use");
+    expect(copy).toContain("/ year");
+    expect(copy).toMatch(/auto-renews annually until canceled/i);
+    expect(copy).toMatch(/charged\s+to your Apple ID/i);
+    expect(copy).toMatch(/cancel or manage[\s\S]*Apple account settings/i);
+    expect(copy).toContain("Restore purchases");
+    expect(copy).toContain("Manage subscription");
+    expect(copy).toContain("Terms of Use");
     expect(app).toContain("EXPO_PUBLIC_TERMS_URL");
   });
 
@@ -68,15 +69,18 @@ describe("annual Pro subscription source", () => {
     expect(app).toContain('useState<Tab>("loan")');
     expect(app).toContain("function Investment(");
     expect(app).toContain("saveHomeTab");
+    expect(app).not.toContain("PERSONAL · AUTO · MORE");
+    expect(app).not.toContain("Test a payoff plan, then make it yours.");
   });
 
   it("keeps payment cost details collapsed until the user expands them", () => {
     const app = read("App.tsx");
     expect(app).toContain("function PaymentDetails(");
     expect(app).toContain("useState(false)");
-    expect(app).toContain('label="Monthly interest"');
-    expect(app).toContain('label="Total interest"');
-    expect(app).toContain('label="Total cost"');
+    expect(app).toContain('label={tr("monthlyInterest")}');
+    expect(app).toContain('label={tr("totalInterest")}');
+    expect(app).toContain('totalLabel ?? tr("totalRepayment")');
+    expect(app).toContain('totalLabel={tr("totalCost")}');
     expect(app).toContain('accessibilityState={{ expanded: open }}');
   });
 
@@ -124,9 +128,9 @@ describe("annual Pro subscription source", () => {
   });
 
   it("shows explicit feedback when restore finds no active subscription", () => {
-    const app = read("App.tsx");
-    expect(app).toContain("No active subscription found");
-    expect(app).toContain("Could not restore purchases");
+    const source = `${read("App.tsx")}\n${read("src/services/localization.ts")}`;
+    expect(source).toContain("No active subscription found");
+    expect(source).toContain("Could not restore purchases");
   });
 
   it("keeps Expo protocol conformance nonisolated under actor isolation", () => {

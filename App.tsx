@@ -1,9 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   Alert,
   AppState,
+  InputAccessoryView,
+  Keyboard,
   KeyboardAvoidingView,
+  LayoutAnimation,
   Linking,
   Modal,
   Platform,
@@ -15,6 +18,7 @@ import {
   Text,
   TextInput,
   useColorScheme,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -32,7 +36,9 @@ import {
 import {
   calculateInvestment,
   investmentChartBarHeight,
+  investmentChartPoints,
   investmentChartScaleMax,
+  InvestmentYear,
 } from "./src/engine/investment";
 import { Entitlement, storeKit } from "./src/services/storeKit";
 import {
@@ -40,22 +46,47 @@ import {
   selectNewerEntitlement,
 } from "./src/services/entitlementOrdering";
 import {
+  associateTabletScenario,
+  clearTabletScenarioAssociations,
+  findTabletScenario,
   loadDraft,
   loadScenarios,
+  loadTabletScenarioAssociations,
+  migratePersistedDrafts,
   resetLocalData,
   saveDraft,
-  saveScenarios,
+  saveScenarioState,
+  saveTabletScenarioAssociations,
   DraftKind,
   Scenario,
   ScenarioKind,
+  TabletScenarioAssociations,
 } from "./src/services/scenarios";
 import {
   HomeTab,
+  loadCurrency,
   loadHomeTab,
+  loadLanguage,
   resetPreferences,
+  saveCurrency,
   saveHomeTab,
 } from "./src/services/preferences";
-import { buildPdfHtml } from "./src/services/pdf";
+import { Language, MessageKey, translate } from "./src/services/localization";
+import {
+  CURRENCY_CODES,
+  CurrencyCode,
+  currencyDisplay,
+  currencyName,
+  formatMoney,
+  majorToMinor,
+  minorToMajorInput,
+  minorUnitsFromPercent,
+  minorUnitDigits,
+} from "./src/services/currency";
+import { formatLocalizedInputNumber, parseLocalizedNumber, reserializeNumericRecord } from "./src/services/numeric";
+import { formatNumericInputOnBlur, replacementEditValue } from "./src/services/numericInput";
+import { comparisonLayout } from "./src/services/comparisonLayout";
+import { buildInvestmentPdfHtml, buildPdfHtml } from "./src/services/pdf";
 import { exportPdfHtml } from "./src/services/pdfExport";
 import { initializePwa } from "./src/services/pwa";
 import { monetizationEnabled } from "./src/services/monetization";
@@ -67,6 +98,7 @@ import {
 
 type Tab = "loan" | "mortgage" | "investment";
 const primaryTabs: Tab[] = ["loan", "mortgage", "investment"];
+const NUMERIC_ACCESSORY_ID = "loanwisp-numeric-accessory";
 type MortgageValues = {
   price: string;
   down: string;
@@ -97,6 +129,12 @@ type InvestmentValues = {
   years: string;
 };
 type CalculatorValues = MortgageValues | LoanValues | InvestmentValues;
+const mortgageNumericFields: readonly (keyof MortgageValues)[] = [
+  "price", "down", "downPct", "rate", "term", "taxes", "taxPct",
+  "insurance", "hoa", "pmi", "extra",
+];
+const loanNumericFields: readonly (keyof LoanValues)[] = ["amount", "rate", "term", "extra"];
+const investmentNumericFields: readonly (keyof InvestmentValues)[] = ["initial", "monthly", "rate", "years"];
 type Summary = {
   monthlyCents: number;
   totalInterestCents: number;
@@ -105,11 +143,14 @@ type Summary = {
   pdfSubtitle: string;
   pdfMetrics: Array<[string, string]>;
   schedule: ScheduleRow[];
+  yearly?: InvestmentYear[];
 };
 type ActionFactory = (
   kind: ScenarioKind,
   values: CalculatorValues,
   summary: Summary,
+  optionLabel?: string,
+  option?: number,
 ) => React.ReactNode;
 const localIsoDate = (date = new Date()) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -145,49 +186,70 @@ const investmentDefaults: InvestmentValues = {
 };
 const palettes = {
   light: {
-    bg: "#F5F0E7",
-    card: "#FFFDF8",
-    soft: "#EEE6DA",
-    text: "#22201D",
-    muted: "#746D63",
-    accent: "#9A5038",
-    accentSoft: "#EED8CD",
-    border: "#DCD1C4",
-    danger: "#A23E38",
+    bg: "#F7F4ED",
+    card: "#FBF9F4",
+    paymentCard: "#E5E9DE",
+    soft: "#EEECE3",
+    text: "#292F29",
+    muted: "#596A57",
+    accent: "#36543C",
+    secondaryAccent: "#6B8068",
+    accentSoft: "#C9D3C5",
+    border: "#DCDDD2",
+    onAccent: "#FFFFFF",
+    danger: "#9B3D38",
   },
   dark: {
-    bg: "#171613",
-    card: "#24211D",
-    soft: "#302C26",
-    text: "#FAF4E9",
-    muted: "#BAB0A3",
-    accent: "#E29A7B",
-    accentSoft: "#4B3128",
-    border: "#494139",
-    danger: "#FF9992",
+    bg: "#181B18",
+    card: "#222721",
+    paymentCard: "#2B352B",
+    soft: "#30362E",
+    text: "#EFF2EA",
+    muted: "#AAB3A5",
+    accent: "#AFC4AB",
+    secondaryAccent: "#7F957B",
+    accentSoft: "#435143",
+    border: "#464D43",
+    onAccent: "#1B251C",
+    danger: "#FF9A93",
   },
 };
 type Theme = typeof palettes.light;
-const numberValue = (value: string) =>
-  value.trim() === "" ? NaN : Number(value.replace(/[$,%\s,]/g, ""));
-const cents = (value: string) => Math.round(numberValue(value) * 100);
-const optionalCents = (value: string) =>
-  value.trim() === "" ? 0 : cents(value);
-const money = (value: number, exact = false) =>
-  new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: exact ? 2 : 0,
-    maximumFractionDigits: exact ? 2 : 0,
-  }).format((Number.isFinite(value) ? value : 0) / 100);
-const precise = (value: number) =>
-  Number.isInteger(value) ? String(value) : String(Number(value.toFixed(10)));
-const nonNegativeError = (value: string, label: string, allowEmpty = true) => {
+type Tr = (key: MessageKey, values?: Record<string, string | number>) => string;
+type LocaleContextValue = {
+  language: Language;
+  currency: CurrencyCode;
+  tr: Tr;
+  money: (value: number, exact?: boolean) => string;
+  currencyLabel: string;
+};
+const LocaleContext = createContext<LocaleContextValue>({
+  language: "en",
+  currency: "USD",
+  tr: (key, values) => translate(key, "en", values),
+  money: (value, exact) => formatMoney(value, "en", "USD", exact),
+  currencyLabel: currencyDisplay("en", "USD"),
+});
+const useLocale = () => useContext(LocaleContext);
+const nonNegativeError = (value: string, label: string, tr: Tr, parseNumber: (value: string) => number, allowEmpty = true) => {
   if (value.trim() === "")
-    return allowEmpty ? "" : `Enter ${label.toLowerCase()}.`;
-  const parsed = numberValue(value);
-  if (!Number.isFinite(parsed)) return `Enter a valid ${label.toLowerCase()}.`;
-  return parsed < 0 ? `${label} cannot be negative.` : "";
+    return allowEmpty ? "" : tr("enterRequired", { label: label.toLowerCase() });
+  const parsed = parseNumber(value);
+  if (!Number.isFinite(parsed)) return tr("enterValid", { label: label.toLowerCase() });
+  return parsed < 0 ? tr("cannotNegative", { label }) : "";
+};
+const nonNegativeMoneyError = (
+  value: string,
+  label: string,
+  tr: Tr,
+  parseMinor: (value: string) => number,
+  allowEmpty = true,
+) => {
+  if (value.trim() === "")
+    return allowEmpty ? "" : tr("enterRequired", { label: label.toLowerCase() });
+  const parsed = parseMinor(value);
+  if (!Number.isFinite(parsed)) return tr("enterValid", { label: label.toLowerCase() });
+  return parsed < 0 ? tr("cannotNegative", { label }) : "";
 };
 function useReducedMotion() {
   const [reduced, setReduced] = useState(false);
@@ -205,22 +267,73 @@ function useCalculatorDraft<T extends CalculatorValues>(
   kind: DraftKind,
   defaults: T,
   loaded?: Record<string, string | number>,
+  draftOption = 0,
+  numericFields: readonly (keyof T)[] = [],
 ): [T, React.Dispatch<React.SetStateAction<T>>] {
-  const initial = loaded ? ({ ...defaults, ...loaded } as T) : defaults;
+  const { language } = useLocale();
+  const previousLanguage = useRef(language);
+  const languageRef = useRef(language);
+  languageRef.current = language;
+  const localizedDefaults = reserializeNumericRecord(defaults, numericFields, "en", language);
+  const initial = loaded ? ({ ...localizedDefaults, ...loaded } as T) : localizedDefaults;
   const [value, setValue] = useState<T>(initial);
   const [hydrated, setHydrated] = useState(Boolean(loaded));
   useEffect(() => {
     if (loaded) return;
-    loadDraft(kind, defaults).then((saved) => {
-      setValue(saved);
+    const requestedLanguage = language;
+    loadDraft(kind, localizedDefaults, draftOption, requestedLanguage).then((saved) => {
+      const currentLanguage = languageRef.current;
+      if (currentLanguage !== requestedLanguage)
+        previousLanguage.current = currentLanguage;
+      setValue(currentLanguage === requestedLanguage
+        ? saved
+        : reserializeNumericRecord(saved, numericFields, requestedLanguage, currentLanguage));
       setHydrated(true);
     });
-  }, [kind]);
+  }, [kind, draftOption]);
   useEffect(() => {
-    if (hydrated) void saveDraft(kind, value);
-  }, [kind, value, hydrated]);
+    const previous = previousLanguage.current;
+    if (previous === language) return;
+    setValue((current) => reserializeNumericRecord(current, numericFields, previous, language));
+    previousLanguage.current = language;
+  }, [language, numericFields]);
+  useEffect(() => {
+    if (hydrated) void saveDraft(kind, value, draftOption, language);
+  }, [kind, value, hydrated, draftOption, language]);
   return [value, setValue];
 }
+
+function useNumericEditor(
+  value: string,
+  onChange: (value: string) => void,
+  enabled: boolean,
+  formatOnBlur: boolean,
+) {
+  const { language } = useLocale();
+  const [focused, setFocused] = useState(false);
+  const replaceNext = useRef(false);
+  const focusValue = useRef(value);
+  const onFocus = () => {
+    setFocused(true);
+    focusValue.current = value;
+    replaceNext.current = enabled;
+  };
+  const onChangeText = (next: string) => {
+    if (!enabled || !replaceNext.current) {
+      onChange(next);
+      return;
+    }
+    replaceNext.current = false;
+    onChange(replacementEditValue(focusValue.current, next));
+  };
+  const onBlur = () => {
+    setFocused(false);
+    replaceNext.current = false;
+    if (enabled && formatOnBlur) onChange(formatNumericInputOnBlur(value, language));
+  };
+  return { focused, onFocus, onBlur, onChangeText };
+}
+
 function Field({
   t,
   label,
@@ -229,6 +342,7 @@ function Field({
   suffix,
   error,
   text = false,
+  formatOnBlur = false,
 }: {
   t: Theme;
   label: string;
@@ -237,22 +351,34 @@ function Field({
   suffix?: string;
   error?: string;
   text?: boolean;
+  formatOnBlur?: boolean;
 }) {
+  const editor = useNumericEditor(value, onChange, !text, formatOnBlur);
   return (
     <View style={s.field}>
       <Text style={[s.label, { color: t.muted }]}>{label}</Text>
       <View
         style={[
           s.inputBox,
-          { backgroundColor: t.soft, borderColor: error ? t.danger : t.border },
+          {
+            backgroundColor: t.soft,
+            borderColor: error ? t.danger : editor.focused ? t.accent : "transparent",
+          },
         ]}
       >
         <TextInput
           accessibilityLabel={label}
           value={value}
-          onChangeText={onChange}
+          onChangeText={text ? onChange : editor.onChangeText}
+          onFocus={editor.onFocus}
+          onBlur={editor.onBlur}
           keyboardType={text ? "default" : "decimal-pad"}
-          style={[s.input, { color: t.text }]}
+          inputAccessoryViewID={text ? undefined : NUMERIC_ACCESSORY_ID}
+          returnKeyType="done"
+          blurOnSubmit
+          selectionColor={t.accent}
+          cursorColor={t.accent}
+          style={[s.input, { color: t.text }, Platform.OS === "web" && s.webInput]}
         />
         {suffix && <Text style={[s.suffix, { color: t.muted }]}>{suffix}</Text>}
       </View>
@@ -271,6 +397,7 @@ function CompactField({
   onChange,
   suffix,
   error,
+  formatOnBlur = false,
 }: {
   t: Theme;
   label: string;
@@ -278,7 +405,9 @@ function CompactField({
   onChange: (value: string) => void;
   suffix: string;
   error?: string;
+  formatOnBlur?: boolean;
 }) {
+  const editor = useNumericEditor(value, onChange, true, formatOnBlur);
   return (
     <View style={[s.compactField, { borderColor: t.border }]}>
       <View style={s.compactLabelWrap}>
@@ -292,16 +421,25 @@ function CompactField({
       <View
         style={[
           s.compactInputBox,
-          { backgroundColor: t.soft, borderColor: error ? t.danger : t.border },
+          {
+            backgroundColor: t.soft,
+            borderColor: error ? t.danger : editor.focused ? t.accent : "transparent",
+          },
         ]}
       >
         <TextInput
           accessibilityLabel={label}
           value={value}
-          onChangeText={onChange}
+          onChangeText={editor.onChangeText}
+          onFocus={editor.onFocus}
+          onBlur={editor.onBlur}
           keyboardType="decimal-pad"
-          selectTextOnFocus
-          style={[s.compactInput, { color: t.text }]}
+          inputAccessoryViewID={NUMERIC_ACCESSORY_ID}
+          returnKeyType="done"
+          blurOnSubmit
+          selectionColor={t.accent}
+          cursorColor={t.accent}
+          style={[s.compactInput, { color: t.text }, Platform.OS === "web" && s.webInput]}
         />
         <Text style={[s.compactSuffix, { color: t.muted }]}>{suffix}</Text>
       </View>
@@ -351,43 +489,65 @@ function Metric({
     </View>
   );
 }
+function ResultHero({ t, label, value }: { t: Theme; label: string; value: string }) {
+  return (
+    <View style={[s.resultHero, { backgroundColor: t.paymentCard }]}>
+      <Text style={[s.resultHeroLabel, { color: t.muted }]}>{label}</Text>
+      <Text adjustsFontSizeToFit numberOfLines={1} style={[s.resultHeroValue, { color: t.accent }]}>{value}</Text>
+    </View>
+  );
+}
+
 function PaymentDetails({
   t,
   monthlyInterestCents,
   totalInterestCents,
   totalCostCents,
+  totalLabel,
+  additionalMetrics = [],
 }: {
   t: Theme;
   monthlyInterestCents: number;
   totalInterestCents: number;
   totalCostCents: number;
+  totalLabel?: string;
+  additionalMetrics?: Array<[string, string]>;
 }) {
   const [open, setOpen] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const { tr, money } = useLocale();
+  const toggleOpen = () => {
+    if (!reducedMotion) LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setOpen((value) => !value);
+  };
   return (
     <View style={[s.paymentDetails, { borderColor: t.border }]}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={open ? "Hide payment details" : "Show payment details"}
+        accessibilityLabel={tr(open ? "hidePaymentDetails" : "showPaymentDetails")}
         accessibilityState={{ expanded: open }}
-        onPress={() => setOpen((value) => !value)}
+        onPress={toggleOpen}
         style={s.paymentDetailsButton}
       >
-        <Text style={[s.paymentDetailsLabel, { color: t.muted }]}>Payment details</Text>
+        <Text style={[s.paymentDetailsLabel, { color: t.muted }]}>{tr("paymentDetails")}</Text>
         <Text style={[s.paymentDetailsChevron, { color: t.muted }]}>{open ? "⌃" : "⌄"}</Text>
       </Pressable>
       {open && (
         <View style={s.metricGrid}>
           <Metric
             t={t}
-            label="Monthly interest"
+            label={tr("monthlyInterest")}
             value={money(monthlyInterestCents, true)}
           />
           <Metric
             t={t}
-            label="Total interest"
+            label={tr("totalInterest")}
             value={money(totalInterestCents)}
           />
-          <Metric t={t} label="Total cost" value={money(totalCostCents)} />
+          <Metric t={t} label={totalLabel ?? tr("totalRepayment")} value={money(totalCostCents)} />
+          {additionalMetrics.map(([label, value]) => (
+            <Metric key={label} t={t} label={label} value={value} />
+          ))}
         </View>
       )}
     </View>
@@ -454,6 +614,7 @@ function Toggle({
   );
 }
 function Chart({ t, rows }: { t: Theme; rows: ScheduleRow[] }) {
+  const { tr } = useLocale();
   const points = rows
     .filter(
       (_, index) => index % Math.max(1, Math.ceil(rows.length / 18)) === 0,
@@ -461,7 +622,7 @@ function Chart({ t, rows }: { t: Theme; rows: ScheduleRow[] }) {
     .slice(0, 18);
   const max = rows[0]?.balanceCents || 1;
   return (
-    <View accessibilityLabel="Balance declining to zero" style={s.chart}>
+    <View accessibilityLabel={tr("balanceChart")} style={s.chart}>
       {points.map((row, index) => (
         <View
           key={row.month}
@@ -470,7 +631,7 @@ function Chart({ t, rows }: { t: Theme; rows: ScheduleRow[] }) {
             {
               height: 10 + (92 * row.balanceCents) / max,
               backgroundColor:
-                index > points.length * 0.65 ? t.accent : t.accentSoft,
+                index > points.length * 0.65 ? t.secondaryAccent : t.accentSoft,
             },
           ]}
         />
@@ -479,26 +640,45 @@ function Chart({ t, rows }: { t: Theme; rows: ScheduleRow[] }) {
   );
 }
 function Schedule({ t, rows }: { t: Theme; rows: ScheduleRow[] }) {
+  const [open, setOpen] = useState(false);
   const [annual, setAnnual] = useState(true);
   const [all, setAll] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const { tr, money } = useLocale();
   const data = annual ? yearlySchedule(rows) : rows;
+  const toggleOpen = () => {
+    if (!reducedMotion) LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setOpen((value) => !value);
+  };
   return (
-    <Card t={t} title="Amortization schedule">
+    <Card t={t}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={tr("amortizationSchedule")}
+        accessibilityState={{ expanded: open }}
+        onPress={toggleOpen}
+        style={s.disclosureButton}
+      >
+        <Text style={[s.cardTitleInline, { color: t.text }]}>{tr("amortizationSchedule")}</Text>
+        <Text style={[s.paymentDetailsChevron, { color: t.muted }]}>{open ? "⌃" : "⌄"}</Text>
+      </Pressable>
+      {open && <>
+      <Chart t={t} rows={rows} />
       <View style={s.between}>
         <Toggle
           t={t}
-          options={["Monthly", "Yearly"]}
-          selected={annual ? "Yearly" : "Monthly"}
+          options={[tr("monthly"), tr("yearly")]}
+          selected={annual ? tr("yearly") : tr("monthly")}
           onSelect={(value) => {
-            setAnnual(value === "Yearly");
+            setAnnual(value === tr("yearly"));
             setAll(false);
           }}
         />
-        <Text style={{ color: t.muted }}>{rows.length} payments</Text>
+        <Text style={{ color: t.muted }}>{tr("payments", { count: rows.length })}</Text>
       </View>
       <View style={[s.scheduleHeader, { borderColor: t.border }]}>
-        <Text style={[s.scheduleLead, { color: t.muted }]}>Period</Text>
-        {["Payment", "Principal", "Interest", "Balance"].map((x) => (
+        <Text style={[s.scheduleLead, { color: t.muted }]}>{tr("period")}</Text>
+        {[tr("payment"), tr("principal"), tr("interest"), tr("balance")].map((x) => (
           <Text key={x} style={[s.scheduleCell, { color: t.muted }]}>
             {x}
           </Text>
@@ -536,10 +716,11 @@ function Schedule({ t, rows }: { t: Theme; rows: ScheduleRow[] }) {
       {data.length > 6 && (
         <TextButton
           t={t}
-          label={all ? "Show less" : `View all ${data.length}`}
+          label={all ? tr("showLess") : tr("viewAll", { count: data.length })}
           onPress={() => setAll((value) => !value)}
         />
       )}
+      </>}
     </Card>
   );
 }
@@ -550,6 +731,7 @@ function Actions({
   pdf,
   scenarios,
   saveEnabled,
+  optionLabel,
 }: {
   t: Theme;
   save: () => void;
@@ -557,21 +739,23 @@ function Actions({
   pdf: () => void;
   scenarios: () => void;
   saveEnabled: boolean;
+  optionLabel?: string;
 }) {
+  const { tr } = useLocale();
   return (
     <View style={s.actions}>
       {[
-        ["Save", save, true],
-        ["Share text", share, false],
-        ["Export PDF", pdf, false],
-        ["Scenarios", scenarios, false],
+        [tr("save"), save, true],
+        [tr("shareText"), share, false],
+        [tr("exportPdf"), pdf, false],
+        [tr("scenarios"), scenarios, false],
       ].map(([label, onPress, primary]) => {
-        const disabled = label === "Save" && !saveEnabled;
+        const disabled = label === tr("save") && !saveEnabled;
         return (
           <Pressable
             key={String(label)}
             accessibilityRole="button"
-            accessibilityLabel={String(label)}
+            accessibilityLabel={optionLabel ? tr("actionOptionLabel", { action: String(label), option: optionLabel }) : String(label)}
             accessibilityState={{ disabled }}
             disabled={disabled}
             onPress={onPress as () => void}
@@ -583,7 +767,7 @@ function Actions({
             ]}
           >
             <Text
-              style={{ color: primary ? "#FFF" : t.text, fontWeight: "800" }}
+              style={{ color: primary ? t.onAccent : t.text, fontWeight: "800" }}
             >
               {String(label)}
             </Text>
@@ -602,18 +786,17 @@ function AdvancedButton({
   open: boolean;
   onPress: () => void;
 }) {
+  const { tr } = useLocale();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={
-        open ? "Hide advanced options" : "Add advanced options"
-      }
+      accessibilityLabel={tr(open ? "hideAdvanced" : "addAdvanced")}
       accessibilityState={{ expanded: open }}
       onPress={onPress}
-      style={[s.advancedButton, { borderColor: t.border }]}
+      style={[s.advancedButton, { borderColor: t.border, backgroundColor: t.card }]}
     >
       <Text style={{ color: t.accent, fontWeight: "800" }}>
-        {open ? "Hide advanced options" : "Add advanced options"}
+        {tr(open ? "hideAdvanced" : "addAdvanced")}
       </Text>
       <Text style={{ color: t.muted }}>{open ? "−" : "+"}</Text>
     </Pressable>
@@ -635,56 +818,66 @@ function Mortgage({
   t,
   actions,
   loaded,
+  draftOption = 0,
+  optionLabel,
 }: {
   t: Theme;
   actions: ActionFactory;
   loaded?: Record<string, string | number>;
+  draftOption?: number;
+  optionLabel?: string;
 }) {
-  const [v, setV] = useCalculatorDraft("mortgage", mortgageDefaults, loaded);
+  const [v, setV] = useCalculatorDraft("mortgage", mortgageDefaults, loaded, draftOption, mortgageNumericFields);
   const [advanced, setAdvanced] = useState(false);
+  const { language, currency, tr, money, currencyLabel } = useLocale();
+  const numberValue = (value: string) => parseLocalizedNumber(value, language);
+  const cents = (value: string) => majorToMinor(value, language, currency);
+  const optionalCents = (value: string) => value.trim() === "" ? 0 : cents(value);
+  const precise = (value: number) => formatLocalizedInputNumber(value, language);
+  const derivedMoney = (base: number, percent: string) => {
+    const minor = minorUnitsFromPercent(base, percent, language);
+    return Number.isSafeInteger(minor) ? minorToMajorInput(minor, language, currency) : "";
+  };
   const set = <K extends keyof MortgageValues>(
     key: K,
     value: MortgageValues[K],
   ) => setV((old) => ({ ...old, [key]: value }));
   const price = cents(v.price);
   const down = cents(v.down);
-  const term = termToMonths(v.term, "months");
+  const term = termToMonths(v.term, "months", language);
   const errors = {
-    price: nonNegativeError(v.price, "Home price", false),
-    down: nonNegativeError(v.down, "Down payment", false),
-    downPct: nonNegativeError(v.downPct, "Down percent"),
-    rate: nonNegativeError(v.rate, "Interest rate", false),
-    term: term === null ? "Use a whole number from 1 to 1,200 months." : "",
-    taxes: nonNegativeError(
+    price: nonNegativeMoneyError(v.price, tr("homePrice"), tr, cents, false),
+    down: nonNegativeMoneyError(v.down, tr("downPayment"), tr, cents, false),
+    downPct: nonNegativeError(v.downPct, tr("downPercent"), tr, numberValue),
+    rate: nonNegativeError(v.rate, tr("interestRate"), tr, numberValue, false),
+    term: term === null ? tr("wholeMonths") : "",
+    taxes: (v.taxMode === "$" ? nonNegativeMoneyError : nonNegativeError)(
       v.taxMode === "$" ? v.taxes : v.taxPct,
-      "Property taxes",
+      tr("propertyTaxes"),
+      tr,
+      v.taxMode === "$" ? cents : numberValue,
     ),
-    insurance: nonNegativeError(v.insurance, "Insurance"),
-    hoa: nonNegativeError(v.hoa, "HOA"),
-    pmi: nonNegativeError(v.pmi, "PMI"),
-    extra: nonNegativeError(v.extra, "Extra principal"),
-    date: isValidIsoDate(v.date) ? "" : "Enter a real date using YYYY-MM-DD.",
+    insurance: nonNegativeMoneyError(v.insurance, tr("insurance"), tr, cents),
+    hoa: nonNegativeMoneyError(v.hoa, tr("hoa"), tr, cents),
+    pmi: nonNegativeMoneyError(v.pmi, tr("pmi"), tr, cents),
+    extra: nonNegativeMoneyError(v.extra, tr("extraPrincipal"), tr, cents),
+    date: isValidIsoDate(v.date) ? "" : tr("realDate"),
   };
   if (!errors.down && down > price)
-    errors.down = "Down payment cannot exceed home price.";
+    errors.down = tr("downExceedsPrice");
   if (!errors.downPct && numberValue(v.downPct) > 100)
-    errors.downPct = "Down percent cannot exceed 100%.";
+    errors.downPct = tr("downPercentMax");
   if (!errors.rate && numberValue(v.rate) > 100)
-    errors.rate = "Interest rate must be 100% or less.";
-  const taxCents =
-    v.taxMode === "%"
-      ? Math.round(
-          ((Number.isFinite(price) ? price : 0) *
-            (v.taxPct.trim() ? numberValue(v.taxPct) : 0)) /
-            100,
-        )
-      : optionalCents(v.taxes);
+    errors.rate = tr("rateMax");
+  const taxCents = v.taxMode === "%"
+    ? minorUnitsFromPercent(Number.isSafeInteger(price) ? price : 0, v.taxPct.trim() ? v.taxPct : "0", language)
+    : optionalCents(v.taxes);
   const visibleErrors = Object.values(errors).filter(Boolean);
   const computed = useMemo(() => {
     if (visibleErrors.length || term === null)
       return {
         result: null,
-        error: visibleErrors[0] || "Check the highlighted fields.",
+        error: visibleErrors[0] || tr("checkFields"),
       };
     try {
       return {
@@ -702,25 +895,22 @@ function Mortgage({
         }),
         error: "",
       };
-    } catch (error) {
+    } catch {
       return {
         result: null,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Check the highlighted fields.",
+        error: tr("checkFields"),
       };
     }
-  }, [v, price, down, term, taxCents, visibleErrors.join("|")]);
+  }, [v, price, down, term, taxCents, visibleErrors.join("|"), tr, currency]);
   const result = computed.result;
   const priceChange = (value: string) =>
     setV((old) => ({
       ...old,
       price: value,
       down:
-        Number.isFinite(numberValue(value)) &&
+        Number.isSafeInteger(cents(value)) &&
         Number.isFinite(numberValue(old.downPct))
-          ? precise((numberValue(value) * numberValue(old.downPct)) / 100)
+          ? derivedMoney(cents(value), old.downPct)
           : old.down,
     }));
   const downChange = (value: string) =>
@@ -738,8 +928,8 @@ function Mortgage({
       downPct: value,
       down:
         Number.isFinite(numberValue(value)) &&
-        Number.isFinite(numberValue(old.price))
-          ? precise((numberValue(old.price) * numberValue(value)) / 100)
+        Number.isSafeInteger(cents(old.price))
+          ? derivedMoney(cents(old.price), value)
           : old.down,
     }));
   const taxChange = (value: string) =>
@@ -758,8 +948,8 @@ function Mortgage({
             taxPct: value,
             taxes:
               Number.isFinite(numberValue(value)) &&
-              Number.isFinite(numberValue(old.price))
-                ? precise((numberValue(old.price) * numberValue(value)) / 100)
+              Number.isSafeInteger(cents(old.price))
+                ? derivedMoney(cents(old.price), value)
                 : old.taxes,
           },
     );
@@ -770,67 +960,61 @@ function Mortgage({
     ? {
         monthlyCents: result.monthlyTotalCents,
         totalInterestCents: result.totalInterestCents,
-        text: `Mortgage estimate\nMonthly housing total: ${money(result.monthlyTotalCents, true)}\nFirst principal & interest payment: ${money(result.firstFinancedPaymentCents, true)}\nScheduled payment: ${money(result.regularPaymentCents, true)}\nTaxes: ${money(result.monthlyTaxesCents, true)}\nInsurance: ${money(result.monthlyInsuranceCents, true)}\nTotal interest: ${money(result.totalInterestCents)}\nPayoff: ${result.payoffDate}`,
-        pdfTitle: "Mortgage plan",
-        pdfSubtitle: "Complete mortgage summary and amortization schedule",
+        text: `${tr("mortgageEstimate")}\n${tr("monthlyHousingTotal")}: ${money(result.monthlyTotalCents, true)}\n${tr("firstPrincipalInterest")}: ${money(result.firstFinancedPaymentCents, true)}\n${tr("scheduledPayment")}: ${money(result.regularPaymentCents, true)}\n${tr("downPayment")}: ${money(down, true)}\n${tr("taxes")}: ${money(result.monthlyTaxesCents, true)}\n${tr("insurance")}: ${money(result.monthlyInsuranceCents, true)}\n${tr("hoa")}: ${money(optionalCents(v.hoa), true)}\n${tr("pmi")}: ${money(optionalCents(v.pmi), true)}\n${tr("totalInterest")}: ${money(result.totalInterestCents)}\n${tr("totalCost")}: ${money(result.totalCostCents)}\n${tr("payoff")}: ${result.payoffDate}`,
+        pdfTitle: tr("mortgagePlan"),
+        pdfSubtitle: tr("mortgagePdfSubtitle"),
         pdfMetrics: [
-          ["Monthly housing total", money(result.monthlyTotalCents, true)],
+          [tr("monthlyHousingTotal"), money(result.monthlyTotalCents, true)],
           [
-            "First principal & interest payment",
+            tr("firstPrincipalInterest"),
             money(result.firstFinancedPaymentCents, true),
           ],
-          ["Scheduled payment", money(result.regularPaymentCents, true)],
-          ["Financed", money(result.financedCents, true)],
-          ["Monthly taxes", money(result.monthlyTaxesCents, true)],
-          ["Monthly insurance", money(result.monthlyInsuranceCents, true)],
-          ["Total interest", money(result.totalInterestCents, true)],
-          ["Payoff date", result.payoffDate],
+          [tr("scheduledPayment"), money(result.regularPaymentCents, true)],
+          [tr("financed"), money(result.financedCents, true)],
+          [tr("downPayment"), money(down, true)],
+          [tr("taxes"), money(result.monthlyTaxesCents, true)],
+          [tr("insurance"), money(result.monthlyInsuranceCents, true)],
+          [tr("hoa"), money(optionalCents(v.hoa), true)],
+          [tr("pmi"), money(optionalCents(v.pmi), true)],
+          [tr("totalInterest"), money(result.totalInterestCents, true)],
+          [tr("totalCost"), money(result.totalCostCents, true)],
+          [tr("payoffDate"), result.payoffDate],
         ],
         schedule: result.schedule,
       }
     : null;
-  const mortgageTotalCostCents = result
-    ? down +
-      result.totalPaidCents +
-      (result.monthlyTaxesCents +
-        result.monthlyInsuranceCents +
-        optionalCents(v.hoa) +
-        optionalCents(v.pmi)) *
-        result.schedule.length
-    : 0;
+  const mortgageTotalCostCents = result?.totalCostCents ?? 0;
   return (
     <>
-      <Card t={t}>
-        <Text style={[s.eyebrow, { color: t.accent }]}>HOME FINANCING</Text>
-        <Text style={[s.title, { color: t.text }]}>Mortgage</Text>
-        <Text style={[s.intro, { color: t.muted }]}>
-          A clear view of the payment and the years ahead.
-        </Text>
-      </Card>
-      <Card t={t} title="Home & down payment">
+      {result && (
+        <ResultHero t={t} label={tr("estimatedHousingPayment")} value={money(result.monthlyTotalCents, true)} />
+      )}
+      <Card t={t} title={tr("mortgage")}>
         <Field
           t={t}
-          label="Home price"
+          label={tr("homePrice")}
+          formatOnBlur
           value={v.price}
           onChange={priceChange}
           error={errors.price}
-          suffix="$"
+          suffix={currencyLabel}
         />
         <View style={s.two}>
           <View style={s.flex}>
             <Field
               t={t}
-              label="Down payment"
+              label={tr("downPayment")}
+              formatOnBlur
               value={v.down}
               onChange={downChange}
               error={errors.down}
-              suffix="$"
+              suffix={currencyLabel}
             />
           </View>
           <View style={s.flex}>
             <Field
               t={t}
-              label="Down percent"
+              label={tr("downPercent")}
               value={v.downPct}
               onChange={pctChange}
               error={errors.downPct}
@@ -838,11 +1022,10 @@ function Mortgage({
             />
           </View>
         </View>
-      </Card>
-      <Card t={t} title="Loan terms">
+        <Text style={[s.sectionLabel, { color: t.muted }]}>{tr("loanTerms")}</Text>
         <Field
           t={t}
-          label="Interest rate"
+          label={tr("interestRate")}
           value={v.rate}
           onChange={(value) => set("rate", value)}
           error={errors.rate}
@@ -850,14 +1033,14 @@ function Mortgage({
         />
         <Toggle
           t={t}
-          options={["10 yr", "15 yr", "20 yr", "30 yr", "Custom"]}
+          options={[10, 15, 20, 30].map((count) => tr("yearPreset", { count })).concat(tr("custom"))}
           selected={
             selectedPreset === "custom"
-              ? "Custom"
-              : `${Number(selectedPreset) / 12} yr`
+              ? tr("custom")
+              : tr("yearPreset", { count: Number(selectedPreset) / 12 })
           }
           onSelect={(value) => {
-            if (value !== "Custom")
+            if (value !== tr("custom"))
               set("term", String(Number.parseInt(value, 10) * 12));
             else if (presets.includes(term ?? 0)) set("term", "");
           }}
@@ -865,11 +1048,11 @@ function Mortgage({
         {selectedPreset === "custom" && (
           <Field
             t={t}
-            label="Custom term"
+            label={tr("customTerm")}
             value={v.term}
             onChange={(value) => set("term", value)}
             error={errors.term}
-            suffix="months"
+            suffix={tr("monthsLower")}
           />
         )}
       </Card>
@@ -879,72 +1062,77 @@ function Mortgage({
         onPress={() => setAdvanced((value) => !value)}
       />
       {advanced && (
-        <Card t={t} title="Advanced housing costs">
+        <Card t={t} title={tr("advancedHousing")}>
           <Text style={[s.label, { color: t.muted }]}>
-            Property taxes entered as
+            {tr("propertyTaxesEnteredAs")}
           </Text>
           <Toggle
             t={t}
-            options={["$ / year", "% / year"]}
-            selected={v.taxMode === "$" ? "$ / year" : "% / year"}
+            options={[tr("currencyPerYear", { currency: currencyLabel }), tr("percentPerYear")]}
+            selected={v.taxMode === "$" ? tr("currencyPerYear", { currency: currencyLabel }) : tr("percentPerYear")}
             onSelect={(value) =>
-              set("taxMode", value === "$ / year" ? "$" : "%")
+              set("taxMode", value === tr("currencyPerYear", { currency: currencyLabel }) ? "$" : "%")
             }
           />
           <Field
             t={t}
-            label={v.taxMode === "$" ? "Property taxes" : "Property tax rate"}
+            label={v.taxMode === "$" ? tr("propertyTaxes") : tr("propertyTaxRate")}
+            formatOnBlur={v.taxMode === "$"}
             value={v.taxMode === "$" ? v.taxes : v.taxPct}
             onChange={taxChange}
             error={errors.taxes}
-            suffix={v.taxMode === "$" ? "$ / year" : "% / year"}
+            suffix={v.taxMode === "$" ? tr("currencyPerYear", { currency: currencyLabel }) : tr("percentPerYear")}
           />
           <Field
             t={t}
-            label="Home insurance"
+            label={tr("homeInsurance")}
+            formatOnBlur
             value={v.insurance}
             onChange={(value) => set("insurance", value)}
             error={errors.insurance}
-            suffix="$ / year"
+            suffix={tr("currencyPerYear", { currency: currencyLabel })}
           />
           <View style={s.two}>
             <View style={s.flex}>
               <Field
                 t={t}
-                label="HOA"
+                label={tr("hoa")}
+                formatOnBlur
                 value={v.hoa}
                 onChange={(value) => set("hoa", value)}
                 error={errors.hoa}
-                suffix="$ / month"
+                suffix={tr("perMonth", { currency: currencyLabel })}
               />
             </View>
             <View style={s.flex}>
               <Field
                 t={t}
-                label="PMI (entered)"
+                label={tr("pmiEntered")}
+                formatOnBlur
                 value={v.pmi}
                 onChange={(value) => set("pmi", value)}
                 error={errors.pmi}
-                suffix="$ / month"
+                suffix={tr("perMonth", { currency: currencyLabel })}
               />
             </View>
           </View>
           <Field
             t={t}
-            label="Extra principal"
+            label={tr("extraPrincipal")}
+            formatOnBlur
             value={v.extra}
             onChange={(value) => set("extra", value)}
             error={errors.extra}
-            suffix="$ / month"
+            suffix={tr("perMonth", { currency: currencyLabel })}
           />
           <Field
             t={t}
-            label="First payment"
+            label={tr("firstPayment")}
             text
             value={v.date}
             onChange={(value) => set("date", value)}
             error={errors.date}
-            suffix="YYYY-MM-DD"
+            suffix={tr("dateFormat")}
           />
         </Card>
       )}
@@ -952,55 +1140,25 @@ function Mortgage({
       {result && summary && (
         <>
           <Card t={t}>
-            <Metric
-              t={t}
-              hero
-              label="Estimated monthly housing payment"
-              value={money(result.monthlyTotalCents, true)}
-            />
             <PaymentDetails
               t={t}
               monthlyInterestCents={result.schedule[0]?.interestCents ?? 0}
               totalInterestCents={result.totalInterestCents}
               totalCostCents={mortgageTotalCostCents}
+              totalLabel={tr("totalCost")}
+              additionalMetrics={[
+                [tr("firstPrincipalInterest"), money(result.firstFinancedPaymentCents, true)],
+                [tr("scheduledPayment"), money(result.regularPaymentCents, true)],
+                [tr("taxes"), money(result.monthlyTaxesCents, true)],
+                [tr("insurance"), money(result.monthlyInsuranceCents, true)],
+                [tr("hoa"), money(optionalCents(v.hoa), true)],
+                [tr("pmi"), money(optionalCents(v.pmi), true)],
+                [tr("payoff"), result.payoffDate],
+              ]}
             />
-            <View style={s.metricGrid}>
-              <Metric
-                t={t}
-                label="First principal & interest payment"
-                value={money(result.firstFinancedPaymentCents, true)}
-              />
-              <Metric
-                t={t}
-                label="Scheduled payment"
-                value={money(result.regularPaymentCents, true)}
-              />
-              <Metric
-                t={t}
-                label="Taxes"
-                value={money(result.monthlyTaxesCents, true)}
-              />
-              <Metric
-                t={t}
-                label="Insurance"
-                value={money(result.monthlyInsuranceCents, true)}
-              />
-              <Metric
-                t={t}
-                label="HOA"
-                value={money(optionalCents(v.hoa), true)}
-              />
-              <Metric
-                t={t}
-                label="PMI"
-                value={money(optionalCents(v.pmi), true)}
-              />
-              <Metric t={t} label="Payoff" value={result.payoffDate} />
-            </View>
-            <Chart t={t} rows={result.schedule} />
           </Card>
           <Schedule t={t} rows={result.schedule} />
-          {actions("mortgage", v, summary)}
+          {actions("mortgage", v, summary, optionLabel, draftOption)}
         </>
       )}
     </>
@@ -1010,35 +1168,43 @@ function Loans({
   t,
   actions,
   loaded,
+  draftOption = 0,
+  optionLabel,
 }: {
   t: Theme;
   actions: ActionFactory;
   loaded?: Record<string, string | number>;
+  draftOption?: number;
+  optionLabel?: string;
 }) {
-  const [v, setV] = useCalculatorDraft("loan", loanDefaults, loaded);
+  const [v, setV] = useCalculatorDraft("loan", loanDefaults, loaded, draftOption, loanNumericFields);
   const [advanced, setAdvanced] = useState(false);
+  const { language, currency, tr, money, currencyLabel } = useLocale();
+  const numberValue = (value: string) => parseLocalizedNumber(value, language);
+  const cents = (value: string) => majorToMinor(value, language, currency);
+  const optionalCents = (value: string) => value.trim() === "" ? 0 : cents(value);
   const set = <K extends keyof LoanValues>(key: K, value: LoanValues[K]) =>
     setV((old) => ({ ...old, [key]: value }));
-  const months = termToMonths(v.term, v.termUnit);
+  const months = termToMonths(v.term, v.termUnit, language);
   const errors = {
-    amount: nonNegativeError(v.amount, "Loan amount", false),
-    rate: nonNegativeError(v.rate, "Interest rate", false),
+    amount: nonNegativeMoneyError(v.amount, tr("amount"), tr, cents, false),
+    rate: nonNegativeError(v.rate, tr("interestRate"), tr, numberValue, false),
     term:
       months === null
-        ? "Enter a term that converts exactly to 1–1,200 whole months."
+        ? tr("exactTerm")
         : "",
-    extra: nonNegativeError(v.extra, "Extra principal"),
-    date: isValidIsoDate(v.date) ? "" : "Enter a real date using YYYY-MM-DD.",
+    extra: nonNegativeMoneyError(v.extra, tr("extraPrincipal"), tr, cents),
+    date: isValidIsoDate(v.date) ? "" : tr("realDate"),
   };
   if (!errors.rate && numberValue(v.rate) > 100)
-    errors.rate = "Interest rate must be 100% or less.";
+    errors.rate = tr("rateMax");
   const visibleErrors = Object.values(errors).filter(Boolean);
   const computed = useMemo(() => {
     if (visibleErrors.length || months === null)
       return {
         result: null,
         base: null,
-        error: visibleErrors[0] || "Check the highlighted fields.",
+        error: visibleErrors[0] || tr("checkFields"),
       };
     try {
       return {
@@ -1057,23 +1223,20 @@ function Loans({
         }),
         error: "",
       };
-    } catch (error) {
+    } catch {
       return {
         result: null,
         base: null,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Check the highlighted fields.",
+        error: tr("checkFields"),
       };
     }
-  }, [v, months, visibleErrors.join("|")]);
+  }, [v, months, visibleErrors.join("|"), tr, currency]);
   const switchUnit = (unit: TermUnit) => {
     if (unit === v.termUnit) return;
     setV((old) => ({
       ...old,
       termUnit: unit,
-      term: convertTermValue(old.term, old.termUnit, unit),
+      term: convertTermValue(old.term, old.termUnit, unit, language),
     }));
   };
   const result = computed.result;
@@ -1082,60 +1245,54 @@ function Loans({
     ? {
         monthlyCents: monthly,
         totalInterestCents: result.totalInterestCents,
-        text: `Loan estimate\nMonthly payment: ${money(monthly, true)}\nTotal interest: ${money(result.totalInterestCents)}\nTotal paid: ${money(result.totalPaidCents)}\nPayoff: ${result.payoffDate}`,
-        pdfTitle: "Loan plan",
-        pdfSubtitle:
-          "Complete installment loan summary and amortization schedule",
+        text: `${tr("loanEstimate")}\n${tr("monthlyPayment")}: ${money(monthly, true)}\n${tr("totalInterest")}: ${money(result.totalInterestCents)}\n${tr("totalPaid")}: ${money(result.totalPaidCents)}\n${tr("payoff")}: ${result.payoffDate}`,
+        pdfTitle: tr("loanPlan"),
+        pdfSubtitle: tr("loanPdfSubtitle"),
         pdfMetrics: [
-          ["Monthly payment", money(monthly, true)],
-          ["Scheduled payment", money(result.regularPaymentCents, true)],
-          ["Borrowed", money(cents(v.amount), true)],
-          ["Total interest", money(result.totalInterestCents, true)],
-          ["Total paid", money(result.totalPaidCents, true)],
-          ["Payoff date", result.payoffDate],
+          [tr("monthlyPayment"), money(monthly, true)],
+          [tr("scheduledPayment"), money(result.regularPaymentCents, true)],
+          [tr("borrowed"), money(cents(v.amount), true)],
+          [tr("totalInterest"), money(result.totalInterestCents, true)],
+          [tr("totalPaid"), money(result.totalPaidCents, true)],
+          [tr("payoffDate"), result.payoffDate],
         ],
         schedule: result.schedule,
       }
     : null;
   return (
     <>
-      <Card t={t}>
-        <Text style={[s.eyebrow, { color: t.accent }]}>
-          PERSONAL · AUTO · MORE
-        </Text>
-        <Text style={[s.title, { color: t.text }]}>Loans</Text>
-        <Text style={[s.intro, { color: t.muted }]}>
-          Test a payoff plan, then make it yours.
-        </Text>
-      </Card>
-      <Card t={t} title="Loan calculator">
+      {result && (
+        <ResultHero t={t} label={tr("estimatedMonthlyPayment")} value={money(monthly, true)} />
+      )}
+      <Card t={t} title={tr("loanCalculator")}>
         <CompactField
           t={t}
-          label="Amount"
+          label={tr("amount")}
+          formatOnBlur
           value={v.amount}
           onChange={(value) => set("amount", value)}
           error={errors.amount}
-          suffix="$"
+          suffix={currencyLabel}
         />
         <CompactField
           t={t}
-          label="Term"
+          label={tr("term")}
           value={v.term}
           onChange={(value) => set("term", value)}
           error={errors.term}
-          suffix={v.termUnit === "months" ? "mo" : "yr"}
+          suffix={v.termUnit === "months" ? tr("monthShort") : tr("yearShort")}
         />
         <Toggle
           t={t}
-          options={["Months", "Years"]}
-          selected={v.termUnit === "months" ? "Months" : "Years"}
+          options={[tr("months"), tr("years")]}
+          selected={v.termUnit === "months" ? tr("months") : tr("years")}
           onSelect={(value) =>
-            switchUnit(value === "Months" ? "months" : "years")
+            switchUnit(value === tr("months") ? "months" : "years")
           }
         />
         <CompactField
           t={t}
-          label="Rate"
+          label={tr("rate")}
           value={v.rate}
           onChange={(value) => set("rate", value)}
           error={errors.rate}
@@ -1148,23 +1305,24 @@ function Loans({
         onPress={() => setAdvanced((value) => !value)}
       />
       {advanced && (
-        <Card t={t} title="Advanced payoff options">
+        <Card t={t} title={tr("advancedPayoff")}>
           <Field
             t={t}
-            label="Extra principal"
+            label={tr("extraPrincipal")}
+            formatOnBlur
             value={v.extra}
             onChange={(value) => set("extra", value)}
             error={errors.extra}
-            suffix="$ / month"
+            suffix={tr("perMonth", { currency: currencyLabel })}
           />
           <Field
             t={t}
-            label="First payment"
+            label={tr("firstPayment")}
             text
             value={v.date}
             onChange={(value) => set("date", value)}
             error={errors.date}
-            suffix="YYYY-MM-DD"
+            suffix={tr("dateFormat")}
           />
         </Card>
       )}
@@ -1172,67 +1330,60 @@ function Loans({
       {result && summary && (
         <>
           <Card t={t}>
-            <Metric
-              t={t}
-              hero
-              label="Estimated monthly payment"
-              value={money(monthly, true)}
-            />
             <PaymentDetails
               t={t}
               monthlyInterestCents={result.schedule[0]?.interestCents ?? 0}
               totalInterestCents={result.totalInterestCents}
               totalCostCents={result.totalPaidCents}
+              additionalMetrics={[
+                [tr("scheduledPayment"), money(result.regularPaymentCents, true)],
+                [tr("payoff"), result.payoffDate],
+                [tr("interestSaved"), money((computed.base?.totalInterestCents || 0) - result.totalInterestCents)],
+                [tr("timeSaved"), tr("monthsShortValue", { count: (computed.base?.schedule.length || 0) - result.schedule.length })],
+              ]}
             />
-            <View style={s.metricGrid}>
-              <Metric
-                t={t}
-                label="Scheduled payment"
-                value={money(result.regularPaymentCents, true)}
-              />
-              <Metric t={t} label="Payoff" value={result.payoffDate} />
-              <Metric
-                t={t}
-                label="Interest saved"
-                value={money(
-                  (computed.base?.totalInterestCents || 0) -
-                    result.totalInterestCents,
-                )}
-              />
-              <Metric
-                t={t}
-                label="Time saved"
-                value={`${(computed.base?.schedule.length || 0) - result.schedule.length} mo`}
-              />
-            </View>
-            <Chart t={t} rows={result.schedule} />
           </Card>
           <Schedule t={t} rows={result.schedule} />
-          {actions("loan", v, summary)}
+          {actions("loan", v, summary, optionLabel, draftOption)}
         </>
       )}
     </>
   );
 }
-function Investment({ t }: { t: Theme }) {
-  const [v, setV] = useCalculatorDraft("investment", investmentDefaults);
+function Investment({
+  t,
+  actions,
+  loaded,
+  draftOption = 0,
+  optionLabel,
+}: {
+  t: Theme;
+  actions: ActionFactory;
+  loaded?: Record<string, string | number>;
+  draftOption?: number;
+  optionLabel?: string;
+}) {
+  const [v, setV] = useCalculatorDraft("investment", investmentDefaults, loaded, draftOption, investmentNumericFields);
+  const { language, currency, tr, money, currencyLabel } = useLocale();
+  const numberValue = (value: string) => parseLocalizedNumber(value, language);
+  const cents = (value: string) => majorToMinor(value, language, currency);
   const set = <K extends keyof InvestmentValues>(
     key: K,
     value: InvestmentValues[K],
   ) => setV((old) => ({ ...old, [key]: value }));
   const years = numberValue(v.years);
   const errors = {
-    initial: nonNegativeError(v.initial, "Starting amount", false),
-    monthly: nonNegativeError(v.monthly, "Monthly contribution", false),
+    initial: nonNegativeMoneyError(v.initial, tr("startingAmount"), tr, cents, false),
+    monthly: nonNegativeMoneyError(v.monthly, tr("monthlyContribution"), tr, cents, false),
     rate:
       !Number.isFinite(numberValue(v.rate)) ||
       numberValue(v.rate) < -100 ||
       numberValue(v.rate) > 100
-        ? "Return must be between -100% and 100%."
+        ? tr("returnRange")
         : "",
     years:
       !Number.isInteger(years) || years < 1 || years > 100
-        ? "Years must be a whole number from 1 to 100."
+        ? tr("yearsRange")
         : "",
   };
   const visibleErrors = Object.values(errors).filter(Boolean);
@@ -1249,45 +1400,61 @@ function Investment({ t }: { t: Theme }) {
         }),
         error: "",
       };
-    } catch (error) {
+    } catch {
       return {
         result: null,
-        error: error instanceof Error ? error.message : "Check the highlighted fields.",
+        error: tr("checkFields"),
       };
     }
-  }, [v, years, visibleErrors.join("|")]);
+  }, [v, years, visibleErrors.join("|"), tr, currency]);
   const result = computed.result;
-  const chartPoints = result?.yearly.filter(
-    (_, index) => index % Math.max(1, Math.ceil(result.yearly.length / 18)) === 0,
-  );
-  const maxValue = investmentChartScaleMax(chartPoints ?? []);
+  const chartPoints = result ? investmentChartPoints(result.yearly) : [];
+  const maxValue = investmentChartScaleMax(chartPoints);
+  const summary: Summary | null = result ? {
+    monthlyCents: result.futureValueCents,
+    totalInterestCents: result.growthCents,
+    text: `${tr("investment")}\n${tr("estimatedValueAfter", { years: v.years })}: ${money(result.futureValueCents, true)}\n${tr("totalContributed")}: ${money(result.totalContributedCents, true)}\n${tr("estimatedGrowth")}: ${money(result.growthCents, true)}`,
+    pdfTitle: tr("investmentPlan"),
+    pdfSubtitle: tr("investmentPdfSubtitle"),
+    pdfMetrics: [
+      [tr("estimatedValueAfter", { years: v.years }), money(result.futureValueCents, true)],
+      [tr("totalContributed"), money(result.totalContributedCents, true)],
+      [tr("estimatedGrowth"), money(result.growthCents, true)],
+    ],
+    schedule: [],
+    yearly: result.yearly,
+  } : null;
   return (
     <>
-      <Card t={t}>
-        <Text style={[s.eyebrow, { color: t.accent }]}>COMPOUND GROWTH</Text>
-        <Text style={[s.title, { color: t.text }]}>Investment</Text>
-        <Text style={[s.intro, { color: t.muted }]}>See what steady investing could become.</Text>
-      </Card>
-      <Card t={t} title="Investment calculator">
+      {result && (
+        <ResultHero
+          t={t}
+          label={tr("estimatedValueAfter", { years: v.years })}
+          value={money(result.futureValueCents, true)}
+        />
+      )}
+      <Card t={t} title={tr("investmentCalculator")}>
         <CompactField
           t={t}
-          label="Starting amount"
+          label={tr("startingAmount")}
+          formatOnBlur
           value={v.initial}
           onChange={(value) => set("initial", value)}
           error={errors.initial}
-          suffix="$"
+          suffix={currencyLabel}
         />
         <CompactField
           t={t}
-          label="Monthly addition"
+          label={tr("monthlyAddition")}
+          formatOnBlur
           value={v.monthly}
           onChange={(value) => set("monthly", value)}
           error={errors.monthly}
-          suffix="$"
+          suffix={currencyLabel}
         />
         <CompactField
           t={t}
-          label="Annual return"
+          label={tr("annualReturn")}
           value={v.rate}
           onChange={(value) => set("rate", value)}
           error={errors.rate}
@@ -1295,31 +1462,26 @@ function Investment({ t }: { t: Theme }) {
         />
         <CompactField
           t={t}
-          label="Time"
+          label={tr("time")}
           value={v.years}
           onChange={(value) => set("years", value)}
           error={errors.years}
-          suffix="yr"
+          suffix={tr("yearShort")}
         />
       </Card>
       {computed.error && <ResultError t={t} message={computed.error} />}
-      {result && (
+      {result && summary && (
+        <>
         <Card t={t}>
-          <Metric
-            t={t}
-            hero
-            label={`Estimated value after ${v.years} years`}
-            value={money(result.futureValueCents, true)}
-          />
           <View style={s.metricGrid}>
             <Metric
               t={t}
-              label="Total contributed"
+              label={tr("totalContributed")}
               value={money(result.totalContributedCents)}
             />
-            <Metric t={t} label="Estimated growth" value={money(result.growthCents)} />
+            <Metric t={t} label={tr("estimatedGrowth")} value={money(result.growthCents)} />
           </View>
-          <View accessibilityLabel="Projected investment growth" style={s.chart}>
+          <View accessibilityLabel={tr("investmentChart")} style={s.chart}>
             {chartPoints?.map((point) => (
               <View
                 key={point.year}
@@ -1333,31 +1495,52 @@ function Investment({ t }: { t: Theme }) {
               />
             ))}
           </View>
-          <Text style={[s.caption, { color: t.muted }]}>Monthly compounding with contributions added at month end. Estimates are not guaranteed returns.</Text>
+          <Text style={[s.caption, { color: t.muted }]}>{tr("investmentDisclosure")}</Text>
         </Card>
+        {actions("investment", v, summary, optionLabel, draftOption)}
+        </>
       )}
     </>
   );
 }
-const purchaseStatus: Partial<Record<Entitlement["state"], string>> = {
-  pending: "Purchase pending approval. Pro unlocks after Apple verifies it.",
-  cancelled: "Purchase cancelled. Nothing was charged.",
-  error: "Apple could not complete that request. Try again or restore.",
-  revoked: "This subscription was refunded or revoked.",
-  expired: "This subscription has expired. Renew to restore Pro access.",
-  wrongProductType: "The App Store product is not configured as a subscription.",
-  billingRetry: "Apple is retrying billing. Pro requires an active grace period.",
-  unverified: "Apple could not verify this subscription.",
-  unavailable: "Purchases are unavailable in this build.",
+const purchaseStatusKeys: Partial<Record<Entitlement["state"], MessageKey>> = {
+  pending: "purchasePending",
+  cancelled: "purchaseCancelled",
+  error: "purchaseError",
+  revoked: "purchaseRevoked",
+  expired: "purchaseExpired",
+  wrongProductType: "wrongProduct",
+  billingRetry: "billingRetry",
+  unverified: "unverified",
+  unavailable: "purchasesUnavailableBuild",
 };
 export default function App() {
+  const { width } = useWindowDimensions();
+  const layout = comparisonLayout(width);
   const reducedMotion = useReducedMotion();
   const scheme = useColorScheme();
   const [dark, setDark] = useState(scheme === "dark");
+  const [language, setLanguage] = useState<Language>("en");
+  const currentLanguageRef = useRef<Language>("en");
+  currentLanguageRef.current = language;
+  const languageChangeQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+  const [currency, setCurrency] = useState<CurrencyCode>("USD");
+  const [preferencesHydrated, setPreferencesHydrated] = useState(false);
+  const tr = useCallback<Tr>((key, values) => translate(key, language, values), [language]);
+  const money = useCallback(
+    (value: number, exact = false) => formatMoney(value, language, currency, exact),
+    [language, currency],
+  );
+  const currencyLabel = useMemo(() => currencyDisplay(language, currency), [language, currency]);
+  const localeContext = useMemo(
+    () => ({ language, currency, tr, money, currencyLabel }),
+    [language, currency, tr, money, currencyLabel],
+  );
   const t = dark ? palettes.dark : palettes.light;
   const [tab, setTab] = useState<Tab>("loan");
   const [homeTab, setHomeTab] = useState<HomeTab>("loan");
   const [settings, setSettings] = useState(false);
+  const [currencyPicker, setCurrencyPicker] = useState(false);
   const [scenarioSheet, setScenarioSheet] = useState(false);
   const [paywall, setPaywall] = useState(false);
   const [compare, setCompare] = useState(false);
@@ -1366,6 +1549,9 @@ export default function App() {
   const [selected, setSelected] = useState<string[]>([]);
   const [resetToken, setResetToken] = useState(0);
   const [loaded, setLoaded] = useState<Scenario | null>(null);
+  const [tabletScenarioAssociations, setTabletScenarioAssociations] =
+    useState<TabletScenarioAssociations>({});
+
   const [entitlement, setEntitlement] = useState<Entitlement>({
     isPro: false,
     state: "loading",
@@ -1386,16 +1572,21 @@ export default function App() {
     kind: ScenarioKind;
     values: CalculatorValues;
     summary: Summary;
+    option: number;
   } | null>(null);
   const [scenarioName, setScenarioName] = useState("");
   const [nameError, setNameError] = useState("");
   useEffect(() => initializePwa(), []);
   useEffect(() => {
     let active = true;
-    void loadHomeTab().then((saved) => {
+    void Promise.all([loadHomeTab(), loadLanguage(), loadCurrency()]).then(([saved, savedLanguage, savedCurrency]) => {
       if (!active) return;
       setHomeTab(saved);
       setTab(saved);
+      currentLanguageRef.current = savedLanguage;
+      setLanguage(savedLanguage);
+      setCurrency(savedCurrency);
+      setPreferencesHydrated(true);
     });
     return () => {
       active = false;
@@ -1416,15 +1607,18 @@ export default function App() {
         state: "error",
         displayPrice: entitlementRef.current.displayPrice,
         productId: storeKit.productId,
-        message: "Apple could not refresh the subscription.",
+        message: tr("refreshFailed"),
       });
     }
-  }, [applyEntitlement]);
+  }, [applyEntitlement, tr]);
   useEffect(() => {
     let active = true;
-    void loadScenarios()
-      .then((items) => {
-        if (active) setScenarios(items);
+    void Promise.all([loadScenarios(), loadTabletScenarioAssociations()])
+      .then(([items, associations]) => {
+        if (active) {
+          setScenarios(items);
+          setTabletScenarioAssociations(associations);
+        }
       })
       .finally(() => {
         if (active) setScenariosHydrated(true);
@@ -1489,35 +1683,73 @@ export default function App() {
   ]);
   useEffect(() => {
     if (saveRequest)
-      AccessibilityInfo.announceForAccessibility("Name this scenario dialog");
-  }, [saveRequest]);
-  const persist = async (items: Scenario[]) => {
-    setScenarios(items);
-    await saveScenarios(items);
+      AccessibilityInfo.announceForAccessibility(tr("nameDialogAnnouncement"));
+  }, [saveRequest, tr]);
+  const persist = async (
+    items: Scenario[],
+    associations: TabletScenarioAssociations = tabletScenarioAssociations,
+  ): Promise<boolean> => {
+    try {
+      await saveScenarioState(items, associations);
+      setScenarios(items);
+      setTabletScenarioAssociations(associations);
+      return true;
+    } catch {
+      Alert.alert(tr("scenarioSaveFailed"), tr("scenarioSaveFailedHelp"));
+      return false;
+    }
+  };
+  const persistAssociations = async (
+    associations: TabletScenarioAssociations,
+  ): Promise<boolean> => {
+    try {
+      await saveTabletScenarioAssociations(associations);
+      setTabletScenarioAssociations(associations);
+      return true;
+    } catch {
+      Alert.alert(tr("scenarioSaveFailed"), tr("scenarioSaveFailedHelp"));
+      return false;
+    }
+  };
+  const changeLanguage = async (next: Language): Promise<boolean> => {
+    const transition = languageChangeQueueRef.current.then(async () => {
+      const current = currentLanguageRef.current;
+      if (next === current) return true;
+      try {
+        await migratePersistedDrafts(current, next);
+        currentLanguageRef.current = next;
+        setLanguage(next);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    languageChangeQueueRef.current = transition;
+    return transition;
   };
   const requestSave = (
     kind: ScenarioKind,
     values: CalculatorValues,
     summary: Summary,
+    option: number,
   ) => {
     if (!scenariosHydrated) {
       Alert.alert(
-        "Still loading",
-        "Wait for saved scenarios to finish loading, then try again.",
+        tr("stillLoading"),
+        tr("waitScenarios"),
       );
       return;
     }
-    const existing =
-      loaded?.kind === kind && scenarios.some((item) => item.id === loaded.id)
-        ? loaded
-        : null;
+    const existing = findTabletScenario(
+      scenarios, loaded, tabletScenarioAssociations, kind, option,
+    );
     if (!existing && !hasProAccess && scenarios.length >= 3) {
       setPaywall(true);
       return;
     }
-    setSaveRequest({ kind, values, summary });
+    setSaveRequest({ kind, values, summary, option });
     setScenarioName(
-      existing?.name || `${kind === "mortgage" ? "Mortgage" : "Loan"} plan`,
+      existing?.name || tr(kind === "mortgage" ? "defaultMortgagePlan" : kind === "investment" ? "defaultInvestmentPlan" : "defaultLoanPlan"),
     );
     setNameError("");
   };
@@ -1525,14 +1757,12 @@ export default function App() {
     if (!saveRequest || !scenariosHydrated) return;
     const name = scenarioName.trim();
     if (!name) {
-      setNameError("Enter a scenario name.");
+      setNameError(tr("enterScenarioName"));
       return;
     }
-    const existing =
-      loaded?.kind === saveRequest.kind &&
-      scenarios.some((item) => item.id === loaded.id)
-        ? loaded
-        : null;
+    const existing = findTabletScenario(
+      scenarios, loaded, tabletScenarioAssociations, saveRequest.kind, saveRequest.option,
+    );
     if (!existing && !hasProAccess && scenarios.length >= 3) {
       setSaveRequest(null);
       setPaywall(true);
@@ -1544,18 +1774,37 @@ export default function App() {
       values: saveRequest.values as unknown as Record<string, string | number>,
       monthlyCents: saveRequest.summary.monthlyCents,
       totalInterestCents: saveRequest.summary.totalInterestCents,
+      currency,
+      minorUnitDigits: minorUnitDigits(currency),
+      language,
+      yearly: saveRequest.summary.yearly,
       name,
       createdAt: existing?.createdAt || new Date().toISOString(),
     };
-    await persist(
-      existing
-        ? scenarios.map((value) => (value.id === existing.id ? item : value))
-        : [item, ...scenarios],
-    );
-    setLoaded(item);
+    const nextItems = existing
+      ? scenarios.map((value) => (value.id === existing.id ? item : value))
+      : [item, ...scenarios];
+    const nextAssociations = saveRequest.option === 0
+      ? clearTabletScenarioAssociations(tabletScenarioAssociations, item.id)
+      : associateTabletScenario(
+          tabletScenarioAssociations,
+          saveRequest.kind,
+          saveRequest.option,
+          item.id,
+        );
+    if (!await persist(nextItems, nextAssociations)) return;
+    if (saveRequest.option === 0) setLoaded(item);
     setSaveRequest(null);
   };
-  const openScenario = (item: Scenario) => {
+  const openScenario = async (item: Scenario) => {
+    if (!await changeLanguage(item.language)) return;
+    const nextAssociations = clearTabletScenarioAssociations(
+      tabletScenarioAssociations,
+      item.id,
+    );
+    if (!await persistAssociations(nextAssociations)) return;
+    setCurrency(item.currency);
+    void saveCurrency(item.currency);
     setLoaded(item);
     setTab(item.kind);
     setScenarioSheet(false);
@@ -1571,47 +1820,71 @@ export default function App() {
     const copy: Scenario = {
       ...item,
       id: `${Date.now()}`,
-      name: `${item.name} copy`,
+      name: tr("copy", { name: item.name }),
       values: { ...item.values },
       createdAt: new Date().toISOString(),
     };
-    await persist([copy, ...scenarios]);
-    openScenario(copy);
+    if (!await persist([copy, ...scenarios])) return;
+    await openScenario(copy);
   };
   const deleteScenario = async (item: Scenario) => {
-    await persist(scenarios.filter((value) => value.id !== item.id));
+    const nextAssociations = clearTabletScenarioAssociations(
+      tabletScenarioAssociations,
+      item.id,
+    );
+    if (!await persist(
+      scenarios.filter((value) => value.id !== item.id),
+      nextAssociations,
+    )) return;
     setSelected((ids) => ids.filter((id) => id !== item.id));
     if (loaded?.id === item.id) {
       setLoaded(null);
       setResetToken((value) => value + 1);
     }
   };
-  const exportPdf = async (summary: Summary) => {
+  const exportPdf = async (
+    summary: Summary,
+    option: number,
+    kind: ScenarioKind,
+  ) => {
     if (!hasProAccess) {
       setPaywall(true);
       return;
     }
-    const title = loaded?.name || summary.pdfTitle;
+    const scenarioName = findTabletScenario(scenarios, loaded, tabletScenarioAssociations, kind, option)?.name;
+    const title = scenarioName ?? summary.pdfTitle;
     try {
+      const html = summary.yearly
+        ? buildInvestmentPdfHtml({
+            title,
+            subtitle: summary.pdfSubtitle,
+            metrics: summary.pdfMetrics,
+            yearly: summary.yearly,
+            language,
+            currency,
+          })
+        : buildPdfHtml({
+            title,
+            subtitle: summary.pdfSubtitle,
+            metrics: summary.pdfMetrics,
+            schedule: summary.schedule,
+            language,
+            currency,
+          });
       const result = await exportPdfHtml(
-        buildPdfHtml({
-          title,
-          subtitle: summary.pdfSubtitle,
-          metrics: summary.pdfMetrics,
-          schedule: summary.schedule,
-        }),
+        html,
         title,
       );
       if (!result.shared) {
         Alert.alert(
-          "Sharing unavailable",
-          `The PDF was created${result.uri ? ` at ${result.uri}` : ""}, but sharing is unavailable on this device.`,
+          tr("sharingUnavailable"),
+          tr("pdfCreatedNoShare", { location: result.uri ? tr("atLocation", { uri: result.uri }) : "" }),
         );
       }
     } catch {
       Alert.alert(
-        "Could not export PDF",
-        "Check available storage and sharing permissions, then try again.",
+        tr("exportFailed"),
+        tr("exportFailedHelp"),
       );
     }
   };
@@ -1620,18 +1893,19 @@ export default function App() {
       await Share.share({ message: summary.text });
     } catch {
       Alert.alert(
-        "Could not share",
-        "Sharing is unavailable right now. Copy the visible results or try again.",
+        tr("shareFailed"),
+        tr("shareFailedHelp"),
       );
     }
   };
-  const actions: ActionFactory = (kind, values, summary) => (
+  const actions: ActionFactory = (kind, values, summary, optionLabel, option = 0) => (
     <Actions
       t={t}
       saveEnabled={scenariosHydrated}
-      save={() => requestSave(kind, values, summary)}
+      optionLabel={optionLabel}
+      save={() => requestSave(kind, values, summary, option)}
       share={() => void shareText(summary)}
-      pdf={() => void exportPdf(summary)}
+      pdf={() => void exportPdf(summary, option, kind)}
       scenarios={() => setScenarioSheet(true)}
     />
   );
@@ -1660,8 +1934,8 @@ export default function App() {
       const applied = applyEntitlement(next);
       if (!(storeKit.isDevelopmentSimulation || hasEffectiveAccess(applied))) {
         Alert.alert(
-          "No active subscription found",
-          "No active LoanWisp Pro subscription is available to restore for this Apple ID.",
+          tr("noActiveSubscription"),
+          tr("noActiveSubscriptionHelp"),
         );
       }
     } catch {
@@ -1672,8 +1946,8 @@ export default function App() {
         productId: storeKit.productId,
       });
       Alert.alert(
-        "Could not restore purchases",
-        "Apple could not complete the restore. Check your connection and try again.",
+        tr("restoreFailed"),
+        tr("restoreFailedHelp"),
       );
     } finally {
       setStoreBusy(false);
@@ -1684,8 +1958,8 @@ export default function App() {
       await privacyOptions.show();
     } catch {
       Alert.alert(
-        "Privacy choices unavailable",
-        "The privacy choices form could not be opened. Check your connection and try again.",
+        tr("privacyUnavailable"),
+        tr("privacyUnavailableHelp"),
       );
     }
   };
@@ -1695,8 +1969,8 @@ export default function App() {
       await Linking.openURL(url);
     } catch {
       Alert.alert(
-        `Could not open ${label}`,
-        "Check your connection or configure the final public URL before release.",
+        tr("couldNotOpen", { label }),
+        tr("openLinkHelp"),
       );
     }
   };
@@ -1720,13 +1994,43 @@ export default function App() {
     storeKit.available &&
     (storeKit.isDevelopmentSimulation || Boolean(entitlement.displayPrice));
   const annualPrice = entitlement.displayPrice
-    ? `${entitlement.displayPrice} / year`
+    ? `${entitlement.displayPrice} ${tr("perYear")}`
     : storeKit.isDevelopmentSimulation
-      ? "Development-only Pro simulation"
+      ? tr("devPro")
       : storeKit.available
-        ? "Price unavailable"
-        : "Unavailable";
+        ? tr("priceUnavailable")
+        : tr("unavailable");
+  const renderCalculator = (option: number, optionLabel?: string) =>
+    tab === "loan" ? (
+      <Loans
+        key={`loan-${option}-${resetToken}`}
+        t={t}
+        actions={actions}
+        draftOption={option}
+        optionLabel={optionLabel}
+        loaded={option === 0 && loaded?.kind === "loan" ? loaded.values : undefined}
+      />
+    ) : tab === "mortgage" ? (
+      <Mortgage
+        key={`mortgage-${option}-${resetToken}`}
+        t={t}
+        actions={actions}
+        draftOption={option}
+        optionLabel={optionLabel}
+        loaded={option === 0 && loaded?.kind === "mortgage" ? loaded.values : undefined}
+      />
+    ) : (
+      <Investment
+        key={`investment-${option}-${resetToken}`}
+        t={t}
+        actions={actions}
+        draftOption={option}
+        optionLabel={optionLabel}
+        loaded={option === 0 && loaded?.kind === "investment" ? loaded.values : undefined}
+      />
+    );
   return (
+    <LocaleContext.Provider value={localeContext}>
     <SafeAreaProvider>
       <SafeAreaView style={[s.safe, { backgroundColor: t.bg }]}>
         <StatusBar style={dark ? "light" : "dark"} />
@@ -1735,14 +2039,10 @@ export default function App() {
           behavior={Platform.OS === "ios" ? "padding" : undefined}
         >
           <View style={[s.top, { borderColor: t.border }]}>
-            <View>
-              <Text style={[s.brand, { color: t.text }]}>LoanWisp</Text>
-              <Text style={[s.tiny, { color: t.muted }]}>
-                {loaded ? `Editing · ${loaded.name}` : "Private by design"}
-              </Text>
-            </View>
+            <Text style={[s.brand, { color: t.text }]}>LoanWisp</Text>
             <Pressable
-              accessibilityLabel="Open settings"
+              accessibilityRole="button"
+              accessibilityLabel={tr("openSettings")}
               onPress={() => setSettings(true)}
               style={[s.icon, { backgroundColor: t.card }]}
             >
@@ -1751,25 +2051,36 @@ export default function App() {
           </View>
           <ScrollView
             keyboardShouldPersistTaps="handled"
-            contentContainerStyle={s.content}
+            automaticallyAdjustKeyboardInsets
+            contentContainerStyle={layout.tablet ? s.tabletContent : s.content}
           >
-            {tab === "loan" ? (
-              <Loans
-                key={`loan-${resetToken}`}
-                t={t}
-                actions={actions}
-                loaded={loaded?.kind === "loan" ? loaded.values : undefined}
-              />
-            ) : tab === "mortgage" ? (
-              <Mortgage
-                key={`mortgage-${resetToken}`}
-                t={t}
-                actions={actions}
-                loaded={loaded?.kind === "mortgage" ? loaded.values : undefined}
-              />
-            ) : (
-              <Investment key={`investment-${resetToken}`} t={t} />
-            )}
+            {preferencesHydrated && (layout.tablet ? (
+              <>
+                <Text accessibilityRole="summary" style={[s.comparisonHint, { color: t.muted }]}>
+                  {tr("comparisonHint")}
+                </Text>
+                <ScrollView
+                  horizontal
+                  nestedScrollEnabled
+                  showsHorizontalScrollIndicator
+                  contentContainerStyle={s.comparisonRow}
+                >
+                  {Array.from({ length: layout.optionCount }, (_, option) => {
+                    const optionLabel = tr("optionNumber", { number: option + 1 });
+                    return (
+                      <View
+                        key={`${tab}-option-${option}`}
+                        accessibilityLabel={optionLabel}
+                        style={[s.comparisonPanel, { width: layout.panelWidth }]}
+                      >
+                        <Text style={[s.optionTitle, { color: t.accent }]}>{optionLabel}</Text>
+                        {renderCalculator(option, optionLabel)}
+                      </View>
+                    );
+                  })}
+                </ScrollView>
+              </>
+            ) : renderCalculator(0))}
             <AdBanner
               eligible={
                 monetizationEnabled &&
@@ -1784,12 +2095,7 @@ export default function App() {
             style={[s.tabs, { backgroundColor: t.card, borderColor: t.border }]}
           >
             {primaryTabs.map((value) => {
-              const label =
-                value === "loan"
-                  ? "Loans"
-                  : value === "mortgage"
-                    ? "Mortgage"
-                    : "Investment";
+              const label = tr(value === "loan" ? "loans" : value);
               const icon = value === "loan" ? "▣" : value === "mortgage" ? "⌂" : "↗";
               return (
               <Pressable
@@ -1799,7 +2105,7 @@ export default function App() {
                 accessibilityState={{ selected: tab === value }}
                 onPress={() => {
                   setTab(value);
-                  if (value === "investment" || loaded?.kind !== value) setLoaded(null);
+                  if (loaded?.kind !== value) setLoaded(null);
                 }}
                 style={s.tab}
               >
@@ -1824,6 +2130,20 @@ export default function App() {
             })}
           </View>
         </KeyboardAvoidingView>
+        {Platform.OS === "ios" && (
+          <InputAccessoryView nativeID={NUMERIC_ACCESSORY_ID}>
+            <View style={[s.keyboardAccessory, { backgroundColor: t.card, borderColor: t.border }]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={tr("done")}
+                onPress={() => Keyboard.dismiss()}
+                style={s.keyboardDone}
+              >
+                <Text style={{ color: t.accent, fontSize: 16, fontWeight: "800" }}>{tr("done")}</Text>
+              </Pressable>
+            </View>
+          </InputAccessoryView>
+        )}
         <Modal
           transparent
           visible={Boolean(saveRequest)}
@@ -1834,16 +2154,16 @@ export default function App() {
             <View
               accessibilityViewIsModal
               accessibilityRole="alert"
-              accessibilityLabel="Name this scenario"
+              accessibilityLabel={tr("nameScenario")}
               style={[s.nameDialog, { backgroundColor: t.card }]}
             >
               <Text style={[s.cardTitle, { color: t.text }]}>
-                Name this scenario
+                {tr("nameScenario")}
               </Text>
               <Field
                 t={t}
                 text
-                label="Scenario name"
+                label={tr("scenarioName")}
                 value={scenarioName}
                 onChange={(value) => {
                   setScenarioName(value);
@@ -1854,16 +2174,16 @@ export default function App() {
               <View style={s.dialogActions}>
                 <TextButton
                   t={t}
-                  label="Cancel"
+                  label={tr("cancel")}
                   onPress={() => setSaveRequest(null)}
                 />
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Save scenario"
+                  accessibilityLabel={tr("saveScenario")}
                   onPress={() => void confirmSave()}
                   style={[s.dialogSave, { backgroundColor: t.accent }]}
                 >
-                  <Text style={s.buyText}>Save scenario</Text>
+                  <Text style={[s.buyText, { color: t.onAccent }]}>{tr("saveScenario")}</Text>
                 </Pressable>
               </View>
             </View>
@@ -1875,33 +2195,54 @@ export default function App() {
           animationType={reducedMotion ? "none" : "slide"}
           onRequestClose={() => setSettings(false)}
         >
-          <Sheet t={t} title="Settings" close={() => setSettings(false)}>
+          <Sheet t={t} title={tr("settings")} close={() => setSettings(false)}>
             <View style={s.between}>
-              <Text style={[s.strong, { color: t.text }]}>Dark appearance</Text>
+              <Text style={[s.strong, { color: t.text }]}>{tr("darkAppearance")}</Text>
               <Switch
-                accessibilityLabel="Dark appearance"
+                accessibilityLabel={tr("darkAppearance")}
                 value={dark}
                 onValueChange={setDark}
               />
             </View>
             <View style={s.settingGroup}>
-              <Text style={[s.strong, { color: t.text }]}>Home tab</Text>
-              <Text style={[s.caption, { color: t.muted }]}>Choose what opens when LoanWisp starts.</Text>
+              <Text style={[s.strong, { color: t.text }]}>{tr("language")}</Text>
               <Toggle
                 t={t}
-                options={["Loans", "Mortgage", "Investment"]}
+                options={[tr("english"), tr("spanish")]}
+                selected={language === "en" ? tr("english") : tr("spanish")}
+                onSelect={(value) => {
+                  const next: Language = value === tr("spanish") ? "es" : "en";
+                  void changeLanguage(next);
+                }}
+              />
+            </View>
+            <View style={s.settingGroup}>
+              <Text style={[s.strong, { color: t.text }]}>{tr("currency")}</Text>
+              <Text style={[s.caption, { color: t.muted }]}>{tr("currencyHelp")}</Text>
+              <Setting
+                t={t}
+                label={`${currencyLabel} · ${currencyName(language, currency)}`}
+                onPress={() => setCurrencyPicker(true)}
+              />
+            </View>
+            <View style={s.settingGroup}>
+              <Text style={[s.strong, { color: t.text }]}>{tr("homeTab")}</Text>
+              <Text style={[s.caption, { color: t.muted }]}>{tr("homeTabHelp")}</Text>
+              <Toggle
+                t={t}
+                options={[tr("loans"), tr("mortgage"), tr("investment")]}
                 selected={
                   homeTab === "loan"
-                    ? "Loans"
+                    ? tr("loans")
                     : homeTab === "mortgage"
-                      ? "Mortgage"
-                      : "Investment"
+                      ? tr("mortgage")
+                      : tr("investment")
                 }
                 onSelect={(value) => {
                   const next: HomeTab =
-                    value === "Loans"
+                    value === tr("loans")
                       ? "loan"
-                      : value === "Mortgage"
+                      : value === tr("mortgage")
                         ? "mortgage"
                         : "investment";
                   setHomeTab(next);
@@ -1915,28 +2256,28 @@ export default function App() {
                   t={t}
                   label={
                     hasProAccess
-                      ? "LoanWisp Pro · Active"
-                      : `Upgrade to Pro · ${entitlement.displayPrice ? `${entitlement.displayPrice} / year` : storeKit.available ? "Loading…" : "Unavailable"}`
+                      ? tr("proActive")
+                      : tr("upgradePro", { price: entitlement.displayPrice ? `${entitlement.displayPrice} ${tr("perYear")}` : storeKit.available ? tr("loading") : tr("unavailable") })
                   }
                   onPress={() => setPaywall(true)}
                 />
                 <Setting
                   t={t}
-                  label="Restore purchases"
+                  label={tr("restorePurchases")}
                   onPress={() => void restore()}
                 />
                 <Setting
                   t={t}
-                  label="Manage subscription"
+                  label={tr("manageSubscription")}
                   onPress={() =>
-                    void openLink(manageSubscriptionUrl, "subscription settings")
+                    void openLink(manageSubscriptionUrl, tr("subscriptionSettings"))
                   }
                 />
               </>
             )}
             <Setting
               t={t}
-              label="Saved scenarios"
+              label={tr("savedScenarios")}
               onPress={() => {
                 setSettings(false);
                 setScenarioSheet(true);
@@ -1945,45 +2286,49 @@ export default function App() {
             {monetizationEnabled && privacyState.required && (
               <Setting
                 t={t}
-                label="Privacy choices"
+                label={tr("privacyChoices")}
                 onPress={() => void showPrivacyChoices()}
               />
             )}
             <Setting
               t={t}
-              label="Privacy policy"
-              onPress={() => void openLink(privacyUrl, "privacy policy")}
+              label={tr("privacyPolicy")}
+              onPress={() => void openLink(privacyUrl, tr("privacyPolicy"))}
             />
             <Setting
               t={t}
-              label="Terms of Use"
-              onPress={() => void openLink(termsUrl, "terms of use")}
+              label={tr("termsUse")}
+              onPress={() => void openLink(termsUrl, tr("termsUse"))}
             />
             <Setting
               t={t}
-              label="Support"
-              onPress={() => void openLink(supportUrl, "support")}
+              label={tr("support")}
+              onPress={() => void openLink(supportUrl, tr("support"))}
             />
             <Setting
               t={t}
               danger
-              label="Reset local data"
+              label={tr("resetLocalData")}
               onPress={() =>
                 Alert.alert(
-                  "Reset LoanWisp?",
-                  "Permanently remove saved scenarios, calculator drafts, and preferences?",
+                  tr("resetTitle"),
+                  tr("resetMessage"),
                   [
-                    { text: "Cancel" },
+                    { text: tr("cancel") },
                     {
-                      text: "Reset",
+                      text: tr("reset"),
                       style: "destructive",
                       onPress: async () => {
                         await Promise.all([resetLocalData(), resetPreferences()]);
                         setScenarios([]);
                         setSelected([]);
                         setLoaded(null);
+                        setTabletScenarioAssociations({});
                         setHomeTab("loan");
                         setTab("loan");
+                        currentLanguageRef.current = "en";
+                        setLanguage("en");
+                        setCurrency("USD");
                         setResetToken((x) => x + 1);
                         setSettings(false);
                       },
@@ -1993,9 +2338,26 @@ export default function App() {
               }
             />
             <Text style={[s.caption, { color: t.muted }]}>
-              No LoanWisp account or server. Scenarios stay in local app storage.
+              {tr("localOnly")}
             </Text>
           </Sheet>
+        </Modal>
+        <Modal
+          transparent
+          visible={currencyPicker}
+          animationType={reducedMotion ? "none" : "slide"}
+          onRequestClose={() => setCurrencyPicker(false)}
+        >
+          <CurrencyPicker
+            t={t}
+            selected={currency}
+            onSelect={(next) => {
+              setCurrency(next);
+              void saveCurrency(next);
+              setCurrencyPicker(false);
+            }}
+            close={() => setCurrencyPicker(false)}
+          />
         </Modal>
         <Modal
           transparent
@@ -2005,9 +2367,9 @@ export default function App() {
         >
           <Sheet t={t} title="LoanWisp Pro" close={() => setPaywall(false)}>
             <Text style={[s.price, { color: t.accent }]}>{annualPrice}</Text>
-            {purchaseStatus[entitlement.state] && (
+            {purchaseStatusKeys[entitlement.state] && (
               <Text accessibilityRole="alert" style={{ color: t.danger }}>
-                {purchaseStatus[entitlement.state]}
+                {tr(purchaseStatusKeys[entitlement.state]!)}
               </Text>
             )}
             {storeKit.available &&
@@ -2015,28 +2377,26 @@ export default function App() {
               !entitlement.displayPrice && (
                 <TextButton
                   t={t}
-                  label="Retry App Store"
+                  label={tr("retryStore")}
                   onPress={() => void refreshEntitlement()}
                 />
               )}
             {[
-              "Unlimited saved scenarios",
-              "Compare up to 3 plans",
-              "Complete PDF amortization reports",
-              "Removes advertising",
+              tr("unlimitedScenarios"),
+              tr("compareThree"),
+              tr("pdfReports"),
+              tr("removesAds"),
             ].map((value) => (
               <Text key={value} style={[s.bullet, { color: t.text }]}>
                 ✓ {value}
               </Text>
             ))}
             <Text style={[s.disclosure, { color: t.muted }]}>
-              Subscription auto-renews annually until canceled. Payment is charged
-              to your Apple ID at confirmation. Cancel or manage your subscription
-              in Apple account settings. Restore purchases at any time.
+              {tr("renewalDisclosure")}
             </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Subscribe to Pro annually"
+              accessibilityLabel={tr("subscribeA11y")}
               accessibilityState={{
                 disabled: storeBusy || !purchaseReady,
               }}
@@ -2048,32 +2408,32 @@ export default function App() {
                 !purchaseReady && s.disabled,
               ]}
             >
-              <Text style={s.buyText}>
+              <Text style={[s.buyText, { color: t.onAccent }]}>
                 {storeBusy
-                  ? "Checking…"
+                  ? tr("checking")
                   : storeKit.isDevelopmentSimulation
-                    ? "Enable development Pro"
+                    ? tr("enableDevPro")
                     : purchaseReady
-                      ? `Subscribe · ${entitlement.displayPrice} / year`
-                      : "Purchases unavailable"}
+                      ? tr("subscribePrice", { price: entitlement.displayPrice || "" })
+                      : tr("purchaseUnavailable")}
               </Text>
             </Pressable>
             <TextButton
               t={t}
-              label="Restore purchases"
+              label={tr("restorePurchases")}
               onPress={() => void restore()}
             />
             <TextButton
               t={t}
-              label="Manage subscription"
+              label={tr("manageSubscription")}
               onPress={() =>
-                void openLink(manageSubscriptionUrl, "subscription settings")
+                void openLink(manageSubscriptionUrl, tr("subscriptionSettings"))
               }
             />
             <TextButton
               t={t}
-              label="Terms of Use"
-              onPress={() => void openLink(termsUrl, "terms of use")}
+              label={tr("termsUse")}
+              onPress={() => void openLink(termsUrl, tr("termsUse"))}
             />
           </Sheet>
         </Modal>
@@ -2085,33 +2445,34 @@ export default function App() {
         >
           <Sheet
             t={t}
-            title={`Scenarios · ${scenarios.length}${hasProAccess ? "" : "/3"}`}
+            title={tr("scenariosTitle", { count: scenarios.length, limit: hasProAccess ? "" : "/3" })}
             close={() => setScenarioSheet(false)}
           >
             {!scenarios.length && (
-              <Text style={{ color: t.muted }}>No saved scenarios yet.</Text>
+              <Text style={{ color: t.muted }}>{tr("noSavedScenarios")}</Text>
             )}
             {scenarios.map((item) => (
               <View key={item.id} style={[s.saved, { borderColor: t.border }]}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`Open ${item.name}`}
+                  accessibilityLabel={tr("openNamed", { name: item.name })}
                   style={[s.flex, s.savedOpen]}
-                  onPress={() => openScenario(item)}
+                  onPress={() => void openScenario(item)}
                 >
                   <Text style={[s.strong, { color: t.text }]}>{item.name}</Text>
                   <Text style={{ color: t.muted }}>
-                    {money(item.monthlyCents, true)} monthly ·{" "}
-                    {money(item.totalInterestCents)} interest
+                    {item.kind === "investment"
+                      ? `${tr("estimatedValueAfter", { years: String(item.values.years ?? "") })}: ${formatMoney(item.monthlyCents, language, item.currency, true)} · ${tr("estimatedGrowth")}: ${formatMoney(item.totalInterestCents, language, item.currency)}`
+                      : tr("scenarioSummary", { monthly: formatMoney(item.monthlyCents, language, item.currency, true), interest: formatMoney(item.totalInterestCents, language, item.currency) })}
                   </Text>
                   <Text style={[s.tiny, { color: t.accent }]}>
-                    Open and edit
+                    {tr("openEdit")}
                   </Text>
                 </Pressable>
                 <View style={s.savedActions}>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`${selected.includes(item.id) ? "Deselect" : "Select"} ${item.name}`}
+                    accessibilityLabel={tr(selected.includes(item.id) ? "deselectNamed" : "selectNamed", { name: item.name })}
                     style={s.savedAction}
                     onPress={() =>
                       setSelected((x) =>
@@ -2124,27 +2485,27 @@ export default function App() {
                     }
                   >
                     <Text style={{ color: t.accent, fontWeight: "800" }}>
-                      {selected.includes(item.id) ? "Selected ✓" : "Select"}
+                      {selected.includes(item.id) ? tr("selected") : tr("select")}
                     </Text>
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`Duplicate ${item.name}`}
+                    accessibilityLabel={tr("duplicateNamed", { name: item.name })}
                     style={s.savedAction}
                     onPress={() => void duplicate(item)}
                   >
                     <Text style={{ color: t.accent, fontWeight: "800" }}>
-                      Duplicate
+                      {tr("duplicate")}
                     </Text>
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`Delete ${item.name}`}
+                    accessibilityLabel={tr("deleteNamed", { name: item.name })}
                     style={s.savedAction}
                     onPress={() => void deleteScenario(item)}
                   >
                     <Text style={{ color: t.danger, fontWeight: "800" }}>
-                      Delete
+                      {tr("delete")}
                     </Text>
                   </Pressable>
                 </View>
@@ -2152,18 +2513,18 @@ export default function App() {
             ))}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Compare selected, ${selected.length} selected`}
+              accessibilityLabel={tr("compareSelectedA11y", { count: selected.length })}
               onPress={() =>
                 selected.length < 2
-                  ? Alert.alert("Select 2 or 3 plans.")
+                  ? Alert.alert(tr("selectPlans"))
                   : hasProAccess
                     ? setCompare(true)
                     : setPaywall(true)
               }
               style={[s.buy, { backgroundColor: t.accent }]}
             >
-              <Text style={s.buyText}>
-                Compare selected ({selected.length})
+              <Text style={[s.buyText, { color: t.onAccent }]}>
+                {tr("compareSelected", { count: selected.length })}
               </Text>
             </Pressable>
           </Sheet>
@@ -2174,31 +2535,31 @@ export default function App() {
           animationType={reducedMotion ? "none" : "fade"}
           onRequestClose={() => setCompare(false)}
         >
-          <Sheet t={t} title="Plan comparison" close={() => setCompare(false)}>
+          <Sheet t={t} title={tr("planComparison")} close={() => setCompare(false)}>
             {scenarios
               .filter((x) => selected.includes(x.id))
               .map((item) => (
                 <Card key={item.id} t={t}>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`Open ${item.name}`}
+                    accessibilityLabel={tr("openNamed", { name: item.name })}
                     style={s.savedOpen}
-                    onPress={() => openScenario(item)}
+                    onPress={() => void openScenario(item)}
                   >
                     <Text style={[s.strong, { color: t.text }]}>
                       {item.name}
                     </Text>
                     <Metric
                       t={t}
-                      label="Monthly"
-                      value={money(item.monthlyCents, true)}
+                      label={item.kind === "investment" ? tr("investment") : tr("monthly")}
+                      value={formatMoney(item.monthlyCents, language, item.currency, true)}
                     />
                     <Metric
                       t={t}
-                      label="Total interest"
-                      value={money(item.totalInterestCents)}
+                      label={item.kind === "investment" ? tr("estimatedGrowth") : tr("totalInterest")}
+                      value={formatMoney(item.totalInterestCents, language, item.currency)}
                     />
-                    <Text style={{ color: t.accent }}>Open and edit</Text>
+                    <Text style={{ color: t.accent }}>{tr("openEdit")}</Text>
                   </Pressable>
                 </Card>
               ))}
@@ -2206,6 +2567,53 @@ export default function App() {
         </Modal>
       </SafeAreaView>
     </SafeAreaProvider>
+    </LocaleContext.Provider>
+  );
+}
+function CurrencyPicker({
+  t,
+  selected,
+  onSelect,
+  close,
+}: {
+  t: Theme;
+  selected: CurrencyCode;
+  onSelect: (currency: CurrencyCode) => void;
+  close: () => void;
+}) {
+  const { language, tr } = useLocale();
+  const [query, setQuery] = useState("");
+  const normalized = query.trim().toLocaleLowerCase(language);
+  const currencies = CURRENCY_CODES.filter((code) =>
+    !normalized || `${code} ${currencyName(language, code)}`.toLocaleLowerCase(language).includes(normalized),
+  );
+  return (
+    <Sheet t={t} title={tr("selectCurrency")} close={close}>
+      <TextInput
+        accessibilityLabel={tr("searchCurrencies")}
+        placeholder={tr("searchCurrencies")}
+        placeholderTextColor={t.muted}
+        value={query}
+        onChangeText={setQuery}
+        autoCapitalize="characters"
+        style={[s.currencySearch, { color: t.text, backgroundColor: t.soft, borderColor: t.border }]}
+      />
+      {!currencies.length && <Text style={{ color: t.muted }}>{tr("noCurrencies")}</Text>}
+      {currencies.map((code) => (
+        <Pressable
+          key={code}
+          accessibilityRole="button"
+          accessibilityLabel={tr(code === selected ? "selectedCurrency" : "currencyOption", { currency: `${code} ${currencyName(language, code)}` })}
+          accessibilityState={code === selected ? { selected: true } : undefined}
+          onPress={() => onSelect(code)}
+          style={[s.currencyRow, { borderColor: t.border }]}
+        >
+          <Text style={[s.strong, { color: code === selected ? t.accent : t.text }]}>{code}</Text>
+          <Text numberOfLines={1} style={[s.currencyName, { color: t.muted }]}>{currencyName(language, code)}</Text>
+          {code === selected && <Text style={{ color: t.accent }}>✓</Text>}
+        </Pressable>
+      ))}
+    </Sheet>
   );
 }
 function Sheet({
@@ -2219,6 +2627,7 @@ function Sheet({
   close: () => void;
   children: React.ReactNode;
 }) {
+  const { tr } = useLocale();
   return (
     <View style={s.shade}>
       <View
@@ -2230,7 +2639,7 @@ function Sheet({
           <Text style={[s.title, { color: t.text }]}>{title}</Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`Close ${title}`}
+            accessibilityLabel={tr("closeSheet", { title })}
             onPress={close}
             style={s.icon}
           >
@@ -2273,15 +2682,15 @@ const s = StyleSheet.create({
   safe: { flex: 1 },
   flex: { flex: 1 },
   top: {
-    minHeight: 62,
-    paddingHorizontal: 20,
-    paddingVertical: 9,
+    minHeight: 52,
+    paddingHorizontal: 16,
+    paddingVertical: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-  brand: { fontSize: 22, fontWeight: "900" },
+  brand: { fontSize: 20, fontWeight: "800", letterSpacing: -0.4 },
   icon: {
     width: 44,
     height: 44,
@@ -2292,15 +2701,22 @@ const s = StyleSheet.create({
     width: "100%",
     maxWidth: 660,
     alignSelf: "center",
-    padding: 14,
-    gap: 10,
+    padding: 12,
+    gap: 8,
   },
+  tabletContent: { width: "100%", paddingBottom: 14 },
+  comparisonHint: { fontSize: 12, fontWeight: "700", paddingHorizontal: 14, paddingTop: 10 },
+  comparisonRow: { padding: 12, gap: 10, alignItems: "flex-start" },
+  comparisonPanel: { gap: 8, minWidth: 0 },
+  optionTitle: { fontSize: 17, fontWeight: "900", paddingHorizontal: 4 },
   card: {
-    padding: 16,
-    borderRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
+    padding: 14,
+    borderRadius: 16,
+    borderWidth: 0,
   },
-  cardTitle: { fontSize: 17, fontWeight: "800", marginBottom: 12 },
+  cardTitle: { fontSize: 17, fontWeight: "700", marginBottom: 10, letterSpacing: -0.2 },
+  cardTitleInline: { fontSize: 16, fontWeight: "700", letterSpacing: -0.2 },
+  sectionLabel: { fontSize: 12, fontWeight: "700", marginTop: 2, marginBottom: 8, textTransform: "uppercase", letterSpacing: 0.6 },
   eyebrow: {
     fontSize: 11,
     fontWeight: "900",
@@ -2309,35 +2725,36 @@ const s = StyleSheet.create({
   },
   title: { fontSize: 30, lineHeight: 36, fontWeight: "900" },
   intro: { fontSize: 16, lineHeight: 23, marginTop: 4 },
-  field: { marginBottom: 13 },
+  field: { marginBottom: 10 },
   label: { fontSize: 13, fontWeight: "700", marginBottom: 6 },
   inputBox: {
-    minHeight: 50,
+    minHeight: 48,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     paddingHorizontal: 13,
     flexDirection: "row",
     alignItems: "center",
   },
   input: { flex: 1, fontSize: 17, fontWeight: "600", paddingVertical: 10 },
+  webInput: Platform.select({ web: { outlineStyle: "none" } as never, default: {} }),
   suffix: { marginLeft: 6, fontSize: 11 },
   error: { fontSize: 12, marginTop: 4 },
   compactField: {
-    minHeight: 70,
+    minHeight: 62,
     borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
   },
   compactLabelWrap: { flex: 1, minWidth: 0 },
-  compactLabel: { fontSize: 16, fontWeight: "800" },
+  compactLabel: { fontSize: 15, fontWeight: "700" },
   compactError: { fontSize: 10, marginTop: 2 },
   compactInputBox: {
     width: "48%",
     minWidth: 132,
-    minHeight: 50,
+    minHeight: 46,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     paddingHorizontal: 10,
     flexDirection: "row",
     alignItems: "center",
@@ -2345,8 +2762,8 @@ const s = StyleSheet.create({
   compactInput: {
     flex: 1,
     minWidth: 0,
-    fontSize: 23,
-    fontWeight: "800",
+    fontSize: 21,
+    fontWeight: "700",
     textAlign: "right",
     paddingVertical: 8,
   },
@@ -2370,10 +2787,10 @@ const s = StyleSheet.create({
     borderRadius: 10,
   },
   advancedButton: {
-    minHeight: 52,
-    paddingHorizontal: 18,
-    borderRadius: 18,
-    borderWidth: 1,
+    minHeight: 48,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    borderWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -2381,7 +2798,10 @@ const s = StyleSheet.create({
   metric: { flex: 1, minWidth: 130, paddingVertical: 5 },
   metricLabel: { fontSize: 12, fontWeight: "700" },
   metricValue: { fontSize: 18, fontWeight: "800" },
-  hero: { fontSize: 36, fontWeight: "900" },
+  hero: { fontSize: 36, fontWeight: "800", letterSpacing: -1 },
+  resultHero: { paddingHorizontal: 16, paddingVertical: 14, borderRadius: 16, alignItems: "center" },
+  resultHeroLabel: { fontSize: 12, fontWeight: "600", marginBottom: 3 },
+  resultHeroValue: { fontSize: 38, lineHeight: 44, fontWeight: "800", letterSpacing: -1.4, maxWidth: "100%" },
   paymentDetails: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -2393,6 +2813,7 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
+  disclosureButton: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   paymentDetailsLabel: { fontSize: 12, fontWeight: "800" },
   paymentDetailsChevron: { fontSize: 17, fontWeight: "800" },
   metricGrid: {
@@ -2449,6 +2870,8 @@ const s = StyleSheet.create({
     position: "absolute",
     bottom: 2,
   },
+  keyboardAccessory: { minHeight: 44, borderTopWidth: StyleSheet.hairlineWidth, alignItems: "flex-end", justifyContent: "center" },
+  keyboardDone: { minHeight: 44, paddingHorizontal: 18, justifyContent: "center" },
   between: {
     flexDirection: "row",
     alignItems: "center",
@@ -2476,6 +2899,21 @@ const s = StyleSheet.create({
     justifyContent: "space-between",
   },
   settingGroup: { gap: 8, paddingTop: 6 },
+  currencySearch: {
+    minHeight: 50,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    fontSize: 16,
+  },
+  currencyRow: {
+    minHeight: 50,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  currencyName: { flex: 1, minWidth: 0, fontSize: 14 },
   buy: {
     minHeight: 53,
     borderRadius: 16,
@@ -2483,7 +2921,7 @@ const s = StyleSheet.create({
     justifyContent: "center",
     marginTop: 8,
   },
-  buyText: { color: "#FFF", fontSize: 16, fontWeight: "900" },
+  buyText: { fontSize: 16, fontWeight: "900" },
   price: { fontSize: 34, fontWeight: "900" },
   bullet: { fontSize: 15, lineHeight: 26 },
   caption: { fontSize: 12 },

@@ -6,38 +6,58 @@ const storage = vi.hoisted(() => ({
   removeItem: vi.fn(),
 }));
 
-vi.mock("@react-native-async-storage/async-storage", () => ({
-  default: storage,
-}));
+vi.mock("@react-native-async-storage/async-storage", () => ({ default: storage }));
 
-import { loadHomeTab, resetPreferences, saveHomeTab } from "./preferences";
+import {
+  loadCurrency,
+  loadHomeTab,
+  loadLanguage,
+  resetPreferences,
+  saveCurrency,
+  saveHomeTab,
+  saveLanguage,
+} from "./preferences";
 
-describe("home tab preference", () => {
+describe("persistent preferences", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("defaults to Loans when no preference has been saved", async () => {
+  it("defaults to Loans, English, and USD", async () => {
     storage.getItem.mockResolvedValue(null);
     await expect(loadHomeTab()).resolves.toBe("loan");
+    await expect(loadLanguage()).resolves.toBe("en");
+    await expect(loadCurrency()).resolves.toBe("USD");
   });
 
-  it("loads each supported home tab and rejects stale values", async () => {
+  it("loads supported values and rejects stale storage", async () => {
     for (const value of ["loan", "mortgage", "investment"]) {
       storage.getItem.mockResolvedValueOnce(value);
       await expect(loadHomeTab()).resolves.toBe(value);
     }
     storage.getItem.mockResolvedValueOnce("unknown");
     await expect(loadHomeTab()).resolves.toBe("loan");
+    storage.getItem.mockResolvedValueOnce("es").mockResolvedValueOnce("fr");
+    await expect(loadLanguage()).resolves.toBe("es");
+    await expect(loadLanguage()).resolves.toBe("en");
+    storage.getItem.mockResolvedValueOnce("EUR").mockResolvedValueOnce("BTC");
+    await expect(loadCurrency()).resolves.toBe("EUR");
+    await expect(loadCurrency()).resolves.toBe("USD");
   });
 
-  it("persists a selected home tab and clears it on reset", async () => {
+  it("persists each preference and clears all preferences on reset", async () => {
     await saveHomeTab("investment");
-    expect(storage.setItem).toHaveBeenCalledWith(
-      "@loanwisp/preferences/home-tab/v1",
-      "investment",
-    );
+    await saveLanguage("es");
+    await saveCurrency("EUR");
+    expect(storage.setItem).toHaveBeenCalledWith("@loanwisp/preferences/home-tab/v1", "investment");
+    expect(storage.setItem).toHaveBeenCalledWith("@loanwisp/preferences/language/v1", "es");
+    expect(storage.setItem).toHaveBeenCalledWith("@loanwisp/preferences/currency/v1", "EUR");
     await resetPreferences();
-    expect(storage.removeItem).toHaveBeenCalledWith(
-      "@loanwisp/preferences/home-tab/v1",
-    );
+    expect(storage.removeItem).toHaveBeenCalledTimes(3);
+  });
+
+  it("falls back when storage reads fail", async () => {
+    storage.getItem.mockRejectedValue(new Error("offline storage failure"));
+    await expect(loadHomeTab()).resolves.toBe("loan");
+    await expect(loadLanguage()).resolves.toBe("en");
+    await expect(loadCurrency()).resolves.toBe("USD");
   });
 });
